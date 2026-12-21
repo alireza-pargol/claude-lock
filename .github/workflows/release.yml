@@ -52,8 +52,11 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
             printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=claudelock\nkeyPassword=%s\n' \
               "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > android/key.properties
+          elif [ "${GITHUB_REF_TYPE}" = tag ]; then
+            echo "::error::no signing key secret (ANDROID_KEYSTORE_B64): a debug-signed APK could not update the installed app, so it is not released"
+            exit 1
           else
-            echo "::warning::no signing key secret: the APK is debug-signed and cannot update an installed one"
+            echo "::warning::no signing key secret: this test build is debug-signed"
           fi
       - run: flutter pub get
       - run: dart run flutter_launcher_icons
