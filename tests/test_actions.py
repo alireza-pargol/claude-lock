@@ -340,7 +340,8 @@ except KeyboardInterrupt:
     pass
 sigs = [x for x in calls if x[0] == "signal"]
 ok(("signal", 5151, signal.SIGSTOP) in sigs and ("signal", 5151, signal.SIGCONT) in sigs, "frozen, then thawed")
-ok(("signal", 5151, signal.SIGTERM) not in sigs and not launched, "never killed, nothing reopened")
+ok(("signal", 5151, signal.SIGTERM) not in sigs and not any("--resume" in " ".join(c_) for c_ in launched),
+   "never killed, nothing reopened")
 ok(not sessions.FROZEN.exists(), "frozen list cleared")
 
 print("resume loop guard")
@@ -474,10 +475,39 @@ _, code, rules = call("GET", "/v1/rules", q["t"])
 ok(code == 200 and "claude.ai" in rules["domains_suffix"], "shared rules served")
 _, code, hist = call("GET", "/v1/history", q["t"])
 ok(code == 200 and len(hist["hourly"]) == 24, "history served")
-fake_pids[:] = [7777]
+fake_pids[:] = [7777, 8888]
 calls[:] = [x for x in calls if x[0] != "signal"]
-_, code, r = call("POST", "/v1/actions/freeze", q["t"], {})
-ok(code == 200 and r["ok"] and ("signal", 7777, signal.SIGSTOP) in calls, f"freeze from the phone: {r['message']}")
+_, code, r = call("POST", "/v1/actions/kill", q["t"], {})
+ok(code == 400 and not any(x[0] == "signal" for x in calls), "an empty kill is refused, nothing is killed")
+_, code, r = call("POST", "/v1/actions/lock", q["t"], {})
+ok(code == 400, "an empty lock request does not turn the lock off")
+
+
+def call_chunked(path, token, body):
+    """Like Dart's HttpClient: the body in chunks, no Content-Length."""
+    ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    conn = _hc.HTTPSConnection("127.0.0.1", c.cfg.api_port, context=ctx, timeout=20)
+    data = json.dumps(body).encode()
+    conn.request("POST", path, body=iter([data[:5], data[5:]]), encode_chunked=True,
+                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    r = conn.getresponse()
+    return r.status, json.loads(r.read() or b"null")
+
+
+real_kill = sessions.kill
+killed = []
+sessions.kill = lambda pids=None: killed.append(pids) or len(pids or [])
+code, r = call_chunked("/v1/actions/kill", q["t"], {"pid": 7777})
+sessions.kill = real_kill
+ok(code == 200 and killed == [[7777]], f"a chunked body arrives: only PID 7777 killed ({r['message']})")
+code, r = call_chunked("/v1/actions/freeze", q["t"], {"pid": 8888})
+sigs = [x for x in calls if x[0] == "signal"]
+ok(code == 200 and ("signal", 8888, signal.SIGSTOP) in sigs and ("signal", 7777, signal.SIGSTOP) not in sigs,
+   "freezing one session leaves the others alone")
+_, code, r = call("POST", "/v1/actions/freeze", q["t"], {"all": True})
+ok(code == 200 and r["ok"] and ("signal", 7777, signal.SIGSTOP) in calls, f"freeze all only when asked: {r['message']}")
 _, code, r = call("POST", "/v1/actions/nope", q["t"], {})
 ok(code == 404, "unknown action refused")
 _, code, r = call("POST", "/v1/actions/resume", q["t"], {"id": "doesnotexist"})

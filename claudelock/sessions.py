@@ -258,10 +258,12 @@ def frozen_state() -> dict:
     return _load(FROZEN, {})
 
 
-def freeze() -> list[int]:
-    """SIGSTOP every Claude process not already stopped. A stopped process sends nothing at all."""
+def freeze(pids: list[int] | None = None) -> list[int]:
+    """SIGSTOP Claude processes not already stopped (all of them, or just pids). A stopped
+    process sends nothing at all."""
+    alive = system.claude_pids()
     done = []
-    for pid in system.claude_pids():
+    for pid in (alive if pids is None else [p for p in pids if p in alive]):
         if _proc_state(pid) == "T":
             continue
         try:
@@ -277,18 +279,25 @@ def freeze() -> list[int]:
     return done
 
 
-def thaw() -> int:
-    """SIGCONT the processes we stopped (and any Claude process left stopped)."""
+def thaw(pids: list[int] | None = None) -> int:
+    """SIGCONT the processes we stopped (and any Claude process left stopped); or just pids."""
     alive = set(system.claude_pids())
-    pids = (set(frozen_state().get("pids", [])) & alive) | {p for p in alive if _proc_state(p) == "T"}
+    every = (set(frozen_state().get("pids", [])) & alive) | {p for p in alive if _proc_state(p) == "T"}
+    todo = every if pids is None else {p for p in pids if p in alive}
     n = 0
-    for pid in pids:
+    for pid in todo:
         try:
             os.kill(pid, signal.SIGCONT)
             n += 1
         except OSError:
             pass
-    FROZEN.unlink(missing_ok=True)
+    left = sorted((set(frozen_state().get("pids", [])) - todo) & alive) if pids is not None else []
+    if left:
+        st = frozen_state()
+        st["pids"] = left
+        _save(FROZEN, st)
+    else:
+        FROZEN.unlink(missing_ok=True)
     return n
 
 
@@ -339,14 +348,18 @@ def _scope(cmd: list[str]) -> list[str]:
 
 
 def resume_mode(cfg: Config) -> str:
+    """auto: inside tmux (so Claude Lock can see and answer approval prompts from the phone or
+    Telegram), plus a terminal attached to it when someone may be sitting at the screen."""
     m = cfg.resume_in
     if m != "auto":
         return m
+    if shutil.which("tmux"):
+        return "tmux+terminal" if _has_display() else "tmux"
     if _has_display():
         for t in ("gnome-terminal", "konsole", "kgx", "ptyxis", "kitty", "alacritty", "xterm"):
             if shutil.which(t):
                 return t
-    return "tmux"
+    raise system.OpError("No tmux and no terminal: install tmux (sudo apt install tmux)")
 
 
 def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: str = "") -> str:
@@ -415,3 +428,57 @@ def _note_resume(sid: str) -> None:
 
 def recent_resumes(sid: str) -> int:
     return len([t for t in _load(RESUMES, {}).get(sid, []) if time.time() - t < 1800])
+
+
+# ---------- approval prompts in resumed sessions ----------
+# Claude Code asks before risky steps, even in auto mode. A resumed session nobody watches would
+# wait forever, so the prompt is read from its tmux pane and answered from the app, phone or bot.
+_PROMPT_Q = re.compile(r"(Do you want to|Do you trust|Would you like to|Allow .* to|Proceed\?)", re.I)
+_PROMPT_OPT = re.compile(r"^\s*[❯>]?\s*1\.\s+\S")
+_BOX = re.compile(r"^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$")
+
+
+def _tmux_sessions() -> list[str]:
+    if not shutil.which("tmux"):
+        return []
+    out = system.out(["tmux", "list-sessions", "-F", "#{session_name}"], 5)
+    return [n for n in out.splitlines() if n.startswith("claude-")]
+
+
+def prompts() -> list[dict]:
+    """Approval prompts waiting in our tmux sessions: [{id, label, question, options}]."""
+    res = []
+    for name in _tmux_sessions():
+        text = system.out(["tmux", "capture-pane", "-p", "-J", "-t", f"={name}:", "-S", "-60"], 5)
+        lines = [_BOX.sub("", ln) for ln in text.splitlines()]
+        lines = [ln for ln in lines if ln.strip()]
+        tail = lines[-30:]
+        qi = max((i for i, ln in enumerate(tail) if _PROMPT_Q.search(ln)), default=None)
+        if qi is None:
+            continue
+        opts = [ln.strip().lstrip("❯>").strip() for ln in tail[qi + 1:] if re.match(r"^\s*[❯>]?\s*\d\.\s", ln)]
+        if not opts or not any(_PROMPT_OPT.match(ln) for ln in tail[qi + 1:]):
+            continue
+        start = max(0, qi - 8)
+        question = "\n".join(ln.strip() for ln in tail[start:qi + 1])
+        label = name.removeprefix("claude-").rsplit("-", 1)[0] or name
+        res.append({"id": name, "label": label, "question": question[-1200:], "options": opts[:4],
+                    "key": hashlib_short(name + question)})
+    return res
+
+
+def answer(tmux_name: str, yes: bool) -> str:
+    """Approve (Enter on the highlighted "Yes") or deny (Esc) the prompt in one of our sessions."""
+    if not re.fullmatch(r"claude-[A-Za-z0-9_-]+", tmux_name) or tmux_name not in _tmux_sessions():
+        raise system.OpError("No such session waiting for an answer")
+    if not any(p["id"] == tmux_name for p in prompts()):
+        raise system.OpError("That session is no longer waiting for an answer")
+    r = system.run(["tmux", "send-keys", "-t", f"={tmux_name}:", "Enter" if yes else "Escape"], 5)
+    if r.returncode != 0:
+        raise system.OpError(f"tmux: {r.stderr.strip()}")
+    return "Approved" if yes else "Denied: Claude is told not to do it"
+
+
+def hashlib_short(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.encode()).hexdigest()[:10]

@@ -35,7 +35,7 @@ OPS_DIR = STATE_DIR / "ops"                     # one result file per background
 OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitch_off", "set_profile", "sync",
        "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
-       "resume_all", "check_exit_msg"}
+       "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -80,7 +80,7 @@ def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) ->
     system.notify(title, body, urgent)
     if cfg.telegram:
         icon = {"down": "🔴", "kill": "☠️", "freeze": "🧊", "up": "🟢", "resume": "▶️", "failover": "🔀",
-                "exit": "🌍", "leak": "🚨", "link": "📶"}.get(kind, "ℹ️")
+                "exit": "🌍", "leak": "🚨", "link": "📶", "prompt": "❓"}.get(kind, "ℹ️")
         telegram.send_detached(cfg, f"{icon} Claude Lock · {title}\n{body}".strip())
 
 
@@ -121,6 +121,7 @@ class Snapshot:
     interrupted: list[dict] = field(default_factory=list)   # killed by us, can be resumed
     orphans: list[Session] = field(default_factory=list)    # died busy without us
     frozen: dict = field(default_factory=dict)
+    prompts: list[dict] = field(default_factory=list)       # resumed sessions waiting for an approval
     killswitch: bool | None = None          # nftables rejects direct packets to Anthropic (live probe)
     ks_wanted: bool = False                 # kill_switch is on in the config
     telegram: dict = field(default_factory=dict)
@@ -219,7 +220,7 @@ def snapshot_json(s: Snapshot) -> dict:
         "profile": pr and {"id": pr.id, "name": pr.name, "type": pr.type, "server": pr.server, "bound": pr.bound},
         "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
         "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
-        "frozen": s.frozen, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
+        "frozen": s.frozen, "prompts": s.prompts, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
         "throne_running": s.throne_running, "default_iface": s.default_iface,
         "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
         "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
@@ -317,6 +318,7 @@ class Controller:
         s.orphans = [o for o in sessions.orphans() if o.id not in live_ids
                      and o.id not in {d.get("id") for d in s.interrupted}]
         s.frozen = sessions.frozen_state()
+        s.prompts = sessions.prompts()
         s.direct = system.direct_sockets(cfg.block_ranges)      # before the probe, which opens one itself
         if s.rule or s.hosts:
             s.killswitch = system.killswitch_active(cfg.block_ranges)
@@ -818,6 +820,17 @@ class Controller:
                 return "\n".join(out) or "No sessions"
             if cmd == "resume":
                 return self.resume_session(words[1]) if len(words) > 1 else self.resume_all()
+            if cmd in ("prompts", "approve", "deny", "yes", "no"):
+                ps = sessions.prompts()
+                if cmd == "prompts" or len(words) < 2 and len(ps) != 1:
+                    if not ps:
+                        return "No session is waiting for an approval"
+                    return "\n\n".join(f"#{i + 1} {p['label']}\n{p['question']}\n→ /cl approve {i + 1} · /cl deny {i + 1}"
+                                       for i, p in enumerate(ps))
+                n = int(words[1]) - 1 if len(words) > 1 and words[1].isdigit() else 0
+                if not 0 <= n < len(ps):
+                    return "No such prompt: /cl prompts lists them"
+                return self.answer_prompt(ps[n]["id"], cmd in ("approve", "yes"))
             if cmd == "freeze":
                 return self.freeze_sessions()
             if cmd == "thaw":
@@ -834,7 +847,8 @@ class Controller:
                 fail = sum(d["fail"] for d in h)
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
             return ("Claude Lock commands:\n/cl — status\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
-                    "/cl kill\n/cl exit — exit IP and country\n/cl history")
+                    "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl prompts — approvals waiting\n"
+                    "/cl approve [n] · /cl deny [n]")
         except OpError as e:
             return f"✗ {e}"
 
@@ -936,6 +950,32 @@ class Controller:
         sessions.kill([pid])
         event("kill", f"Killed session {s.label} (PID {pid})")
         return f"Killed {s.label}"
+
+    def freeze_session(self, pid: int, progress: Progress = _noop) -> str:
+        s = next((x for x in sessions.live() if x.pid == pid), None)
+        if not s:
+            raise OpError(f"No Claude session with PID {pid}")
+        if not sessions.freeze([pid]):
+            return f"{s.label} is already frozen"
+        event("freeze", f"Froze {s.label} (PID {pid}) by hand")
+        return f"Froze {s.label}"
+
+    def thaw_session(self, pid: int, progress: Progress = _noop) -> str:
+        s = next((x for x in sessions.live() if x.pid == pid), None)
+        if not s:
+            raise OpError(f"No Claude session with PID {pid}")
+        if not sessions.thaw([pid]):
+            return f"{s.label} was not frozen"
+        event("up", f"Unfroze {s.label} (PID {pid}) by hand")
+        return f"Unfroze {s.label}"
+
+    def answer_prompt(self, tmux_id: str, yes: bool, progress: Progress = _noop) -> str:
+        p = next((x for x in sessions.prompts() if x["id"] == tmux_id or x["key"] == tmux_id), None)
+        if not p:
+            raise OpError("That session is no longer waiting for an answer")
+        msg = sessions.answer(p["id"], yes)
+        event("resume", f"{p['label']}: {msg.lower()} — {p['question'].splitlines()[-1][:120]}")
+        return msg
 
     def freeze_sessions(self, progress: Progress = _noop) -> str:
         n = len(sessions.freeze())
@@ -1067,6 +1107,7 @@ class Controller:
         down_since = fz.get("since", time.time())
         killed_at = 0.0
         last_exit, last_reconnect, last_failover, last_ks = 0.0, 0.0, 0.0, 0.0
+        told: set[str] = set()                    # approval prompts already announced
         ring: list[int] = []
         bucket = {"t": int(time.time() // 60 * 60), "ok": 0, "fail": 0, "ms": 0.0}
 
@@ -1124,6 +1165,17 @@ class Controller:
                     else:                          # no cached sudo, or it does not take: retry hourly
                         last_ks = now + 3540
                         say("kill-switch missing and could not be reloaded without a password")
+            if not dry_run:
+                try:
+                    ps = sessions.prompts()
+                except Exception:
+                    ps = []
+                for i, pr in enumerate(ps):
+                    if pr["key"] not in told:
+                        told.add(pr["key"])
+                        alert(cfg, "prompt", f"{pr['label']} is waiting for your approval",
+                              pr["question"][-600:] + f"\n\nApprove in the app or phone, or /cl approve {i + 1}")
+                told &= {pr["key"] for pr in ps}
             bad_exit = cfg.freeze_on_bad_exit and bool(ex.get("bad"))
             healthy = chk.ok and not bad_exit
 

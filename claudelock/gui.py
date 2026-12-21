@@ -493,7 +493,14 @@ class Window(Adw.ApplicationWindow):
         self.g_interrupted.set_header_suffix(self.b_resume_all)
         self.int_rows: list = []
         self.int_key = None
+        self.g_prompts = Adw.PreferencesGroup(
+            title="Waiting for your approval",
+            description="A resumed session asks before a risky step. Answer here, on the phone or in Telegram.")
+        self.g_prompts.set_visible(False)
+        self.prompt_rows: list = []
+        self.prompt_key = None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        box.append(self.g_prompts)
         box.append(self.g_sessions)
         box.append(self.g_interrupted)
         return box
@@ -969,6 +976,7 @@ class Window(Adw.ApplicationWindow):
                               ("Running" if s.throne_running else "Stopped") + f" · route profile {s.route_profile}")
         self.r_watchdog.set(*s.watchdog_view(self.ctl.cfg.interval))
 
+        self.render_prompts(s)
         self.render_sessions(s)
         if time.time() - self.stab_at > 60:
             self.stab_at = time.time()
@@ -982,6 +990,7 @@ class Window(Adw.ApplicationWindow):
                  "freeze": "media-playback-pause-symbolic", "resume": "media-playback-start-symbolic",
                  "failover": "network-vpn-symbolic", "exit": "mark-location-symbolic", "link": "network-wired-symbolic",
                  "telegram": "mail-send-symbolic", "phone": "phone-symbolic",
+                 "prompt": "dialog-question-symbolic",
                  "lock": "system-lock-screen-symbolic", "unlock": "changes-allow-symbolic",
                  "wifi": "network-wireless-symbolic", "profile": "network-vpn-symbolic",
                  "sync": "emblem-synchronizing-symbolic", "throne": "view-refresh-symbolic"}
@@ -1005,6 +1014,44 @@ class Window(Adw.ApplicationWindow):
             self.banner.set_revealed(True)
         elif not self.pending:
             self.banner.set_revealed(False)
+
+    def render_prompts(self, s: Snapshot):
+        key = [p["key"] for p in s.prompts]
+        self.g_prompts.set_visible(bool(s.prompts))
+        if key == self.prompt_key:
+            return
+        self.prompt_key = key
+        for r in self.prompt_rows:
+            self.g_prompts.remove(r)
+        self.prompt_rows = []
+        for p in s.prompts:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=12, margin_bottom=12,
+                           margin_start=14, margin_end=14)
+            t = Gtk.Label(label=p["label"], xalign=0)
+            t.add_css_class("heading")
+            card.append(t)
+            q = Gtk.Label(label=p["question"], xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+            q.add_css_class("monospace")
+            card.append(q)
+            if p.get("options"):
+                o = Gtk.Label(label="Approve = " + p["options"][0], xalign=0, wrap=True)
+                o.add_css_class("dim-label")
+                card.append(o)
+            btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+            no = Gtk.Button(label="Deny")
+            no.add_css_class("destructive-action")
+            no.connect("clicked", lambda _b, k=p["id"]: self.act(self.ctl.answer_prompt, k, False))
+            yes = Gtk.Button(label="Approve")
+            yes.add_css_class("suggested-action")
+            yes.connect("clicked", lambda _b, k=p["id"]: self.act(self.ctl.answer_prompt, k, True))
+            btns.append(no)
+            btns.append(yes)
+            card.append(btns)
+            frame = Gtk.Frame()
+            frame.add_css_class("card")
+            frame.set_child(card)
+            self.g_prompts.add(frame)
+            self.prompt_rows.append(frame)
 
     def render_sessions(self, s: Snapshot):
         key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt) for x in s.sessions]
@@ -1041,6 +1088,10 @@ class Window(Adw.ApplicationWindow):
                     rr.add_css_class("property")
                     r.add_row(rr)
                 acts = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=6, margin_bottom=6, margin_end=12)
+                fz = Gtk.Button(label="Unfreeze" if x.frozen else "Freeze")
+                fz.connect("clicked", lambda _b, pid=x.pid, f=x.frozen: self.act(
+                    self.ctl.thaw_session if f else self.ctl.freeze_session, pid))
+                acts.append(fz)
                 op = Gtk.Button(label="Open folder")
                 op.connect("clicked", lambda _b, c=x.cwd: Gio.AppInfo.launch_default_for_uri(
                     Gio.File.new_for_path(c).get_uri(), None))

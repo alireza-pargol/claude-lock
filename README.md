@@ -128,6 +128,7 @@ terminal or VS Code, **working / idle / frozen**, model, context size, tokens wr
 | | Desktop app | TUI | CLI |
 |---|---|---|---|
 | List in detail | *Claude sessions* (expand a row) | sessions card | `claude-lock sessions` |
+| Freeze / unfreeze one | *Freeze* in a row | `F` | — |
 | Freeze / unfreeze all | *Freeze all* | `f` | `claude-lock freeze` / `thaw` |
 | Kill one / all | *Kill* in a row / *Kill all* | `K` / `k` | `claude-lock kill [PID]` |
 | Resume interrupted | *Interrupted → Resume* | `R` | `claude-lock resume [ID\|all]` |
@@ -136,9 +137,19 @@ terminal or VS Code, **working / idle / frozen**, model, context size, tokens wr
 **died while working** for any other reason (crash, out of memory). Killing by hand keeps them
 resumable too.
 
-Where resumed sessions open: `resume_in = "auto"` (your terminal: gnome-terminal, konsole, kgx,
-kitty, alacritty, xterm), `"tmux"` (detached, attach from anywhere incl. SSH), or
-`"tmux+terminal"`.
+Where resumed sessions open: `resume_in = "auto"` runs them **inside tmux** and opens a terminal
+attached to it when there is a screen (`tmux attach -t claude-…` from anywhere, SSH included).
+Other values: `"tmux"`, `"tmux+terminal"`, or a terminal without tmux (`gnome-terminal`,
+`konsole`, …).
+
+### Approvals while nobody is at the computer
+
+Claude Code asks before risky steps, even in auto mode. In a session reopened by Claude Lock that
+question would wait for someone at the keyboard, so Claude Lock reads it from the session's tmux
+screen and shows it under **Waiting for your approval** — in the desktop app, on the phone, and in
+Telegram (`/cl prompts`, `/cl approve [n]`, `/cl deny [n]`; TUI `a` / `d`). *Approve* picks the
+highlighted "Yes", *Deny* answers "No". Nothing is approved without you, and only sessions Claude
+Lock started (in tmux) can be answered this way.
 
 ## 6. Wi-Fi only / LAN only
 
@@ -233,7 +244,8 @@ Your own bot — it stays yours for anything else you build on it.
 
 - **Alerts**: drops, freezes, kills, resumes, failovers, exit-country warnings.
 - **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`, `/cl thaw`,
-  `/cl kill`, `/cl exit`, `/cl history`. Only your chat ids get answers.
+  `/cl kill`, `/cl exit`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`.
+  Only your chat ids get answers.
 - The token lives in `~/.config/claude-lock/telegram.env` (mode 0600), never in `config.toml`.
   Several chats: `--chat 111,222`. Telegram blocked? `--proxy http://127.0.0.1:2080`.
 - **Only one program can read a bot's messages.** With *Answer /cl commands* on, Claude Lock reads
@@ -270,7 +282,8 @@ claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe
 ```
 
 Terminal UI keys: `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
-`s` sync · `t` restart Throne · `f` freeze/thaw · `R` resume · `K` kill one · `k` kill all ·
+`s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
+`k` kill all · `a` / `d` approve / deny ·
 `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
 
 ## 11. Settings
@@ -330,8 +343,11 @@ proxy env, watchdog) and unfreezes every session.
   thaws by itself after 3 good checks.
 - **A session was not reopened**: it was idle (nothing to continue), stopped by you with Esc, or
   interrupted 3 times in 30 min. *Interrupted → Resume* reopens it by hand.
-- **The phone cannot reach the computer**: same network? *Phone access* on? Outside home, Tailscale
-  on both. Reinstalled Claude Lock? Pair again (the certificate changed).
+- **The phone cannot reach the computer** / "No route": is a VPN (Throne) on the phone? Let it
+  bypass local addresses (*Bypass LAN* / private IPs direct), otherwise it sends the computer's
+  local address into the tunnel. Also: same network? *Phone access* on? Outside home, Tailscale on
+  both. Reinstalled Claude Lock? Pair again (the certificate changed). A single missed check only
+  shows *Reconnecting…*; the error appears when it keeps failing.
 - **Watchdog log**: *menu → Watchdog log*, or `journalctl --user -u claude-lock -f`.
 - **Test the watchdog safely**: `claude-lock watch --dry-run` (checks and reports, never acts).
 
@@ -416,6 +432,10 @@ git clone https://github.com/alireza-pargol/claude-lock.git && cd claude-lock &&
 
 **تلگرام:** با @BotFather یه ربات بساز، توی بخش **Telegram** توکنش رو بده، به ربات `/start` بفرست، **Detect**
 و بعد **Save** رو بزن. هشدارها برات میاد و با `/cl` می‌تونی از تلگرام وضعیت رو ببینی و سشن‌ها رو کنترل کنی.
+
+**تأیید از راه دور:** سشن‌هایی که Claude Lock دوباره باز می‌کنه داخل tmux اجرا می‌شن. اگه Claude برای کاری
+تأیید بخواد، سؤالش توی اپ، گوشی و تلگرام نشون داده می‌شه و با **Approve** یا **Deny** جواب می‌دی. لازم
+نیست پشت سیستم باشی.
 
 **هیچ کاری پنجره رو قفل نمی‌کنه:** همه‌چیز در پس‌زمینه انجام می‌شه. اگه اشتباهی کلیک کردی، دوباره کلیک کن یا
 **Cancel** رو بزن.

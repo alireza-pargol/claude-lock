@@ -73,15 +73,20 @@ class ApiError implements Exception {
 class Api {
   Api(this.computer);
   final Computer computer;
+  HttpClient? _http; // one client, kept alive between polls (no new TLS handshake every few seconds)
 
-  HttpClient _client(Duration connect) {
-    final c = HttpClient(context: SecurityContext(withTrustedRoots: false))
-      ..connectionTimeout = connect
-      ..idleTimeout = const Duration(seconds: 5);
-    // The computer's certificate is self-signed; trust exactly the one from the QR code and nothing else.
-    c.badCertificateCallback =
-        (cert, host, port) => sha256.convert(cert.der).toString() == computer.fingerprint;
+  HttpClient get _client {
+    final c = _http ??= HttpClient(context: SecurityContext(withTrustedRoots: false))
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..idleTimeout = const Duration(seconds: 30)
+      // The computer's certificate is self-signed; trust exactly the one from the QR code and nothing else.
+      ..badCertificateCallback = (cert, host, port) => sha256.convert(cert.der).toString() == computer.fingerprint;
     return c;
+  }
+
+  void close() {
+    _http?.close(force: true);
+    _http = null;
   }
 
   List<String> get _order {
@@ -98,17 +103,28 @@ class Api {
     return (r as Map)['message']?.toString() ?? 'Done';
   }
 
+  /// The computer's current addresses (sent with every status): keep the list fresh when its IP changes.
+  bool learnAddresses(List<dynamic>? addrs) {
+    if (addrs == null || addrs.isEmpty) return false;
+    final fresh = addrs.map((e) => e.toString()).toList();
+    final merged = [...fresh, ...computer.hosts.where((h) => !fresh.contains(h))].take(8).toList();
+    if (merged.join(',') == computer.hosts.join(',')) return false;
+    computer.hosts = merged;
+    return true;
+  }
+
   Future<dynamic> _request(String method, String path,
-      {Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 25)}) async {
+      {Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 20)}) async {
     Object? lastErr;
     for (final host in _order) {
-      final client = _client(const Duration(seconds: 4));
       try {
-        final req = await client.openUrl(method, Uri.https('$host:${computer.port}', path));
+        final req = await _client.openUrl(method, Uri.https('$host:${computer.port}', path));
         req.headers.set('Authorization', 'Bearer ${computer.token}');
         if (body != null) {
+          final bytes = utf8.encode(jsonEncode(body));
           req.headers.contentType = ContentType.json;
-          req.write(jsonEncode(body));
+          req.contentLength = bytes.length; // not chunked: the body must arrive whole
+          req.add(bytes);
         }
         final res = await req.close().timeout(timeout);
         final text = await res.transform(utf8.decoder).join().timeout(timeout);
@@ -125,17 +141,31 @@ class Api {
       } on ApiError {
         rethrow;
       } on HandshakeException {
+        close();
         throw ApiError('The computer at $host has a different certificate than when you paired. '
             'If you reinstalled Claude Lock there, pair again.');
       } catch (e) {
         lastErr = e; // unreachable at this address: try the next one
-      } finally {
-        client.close(force: true);
+        close(); // a broken kept-alive connection must not poison the next try
       }
     }
-    throw ApiError('Cannot reach ${computer.name} (${computer.hosts.join(', ')}). '
-        'Same Wi-Fi? Outside home you need Tailscale on both. ${lastErr is TimeoutException ? '(timed out)' : ''}'
-            .trim());
+    throw ApiError(_explain(lastErr));
+  }
+
+  String _explain(Object? e) {
+    final s = '$e'.toLowerCase();
+    final where = '${computer.name} (${computer.hosts.join(', ')})';
+    if (s.contains('no route') || s.contains('unreachable')) {
+      return 'No route to $where. If a VPN (Throne) is on, let it bypass local addresses: '
+          'Throne → Route → "Bypass LAN" / private IPs direct.';
+    }
+    if (s.contains('refused')) {
+      return '$where refused the connection: is Phone access on in Claude Lock on the computer?';
+    }
+    if (e is TimeoutException || s.contains('timed out')) {
+      return '$where did not answer in time. Same network? Outside home use Tailscale on both.';
+    }
+    return 'Cannot reach $where. Same network? Outside home use Tailscale on both.';
   }
 }
 

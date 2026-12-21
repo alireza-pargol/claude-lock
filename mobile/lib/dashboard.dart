@@ -21,6 +21,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Map<String, dynamic>? hist;
   List<dynamic> evs = [];
   String? error;
+  int failures = 0; // in a row: one missed poll on a shaky network is not worth an alarm
   bool busy = false;
   Timer? timer;
   DateTime lastHist = DateTime(2000);
@@ -59,6 +60,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
+    api.close();
     super.dispose();
   }
 
@@ -73,19 +75,25 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         e = (await api.get('/v1/events?n=30')) as List<dynamic>;
       }
       if (!mounted) return;
+      final learned = api.learnAddresses((s as Map<String, dynamic>)['addresses'] as List?);
       setState(() {
-        st = s as Map<String, dynamic>;
+        st = s;
         if (h != null) hist = h;
         if (e != null) evs = e;
         error = null;
+        failures = 0;
       });
-      if (widget.computer.lastHost != lastHost) {
+      if (learned || widget.computer.lastHost != lastHost) {
         lastHost = widget.computer.lastHost;
         widget.onChanged();
       }
     } on ApiError catch (e) {
       if (!mounted) return;
-      setState(() => error = e.message);
+      setState(() {
+        failures++;
+        // keep showing the last good data; say so only when it keeps failing
+        if (e.unpaired || failures >= 3 || st == null && failures >= 2) error = e.message;
+      });
       if (e.unpaired) widget.onUnpaired();
     }
   }
@@ -147,8 +155,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               child: ListTile(leading: const Icon(Icons.cloud_off_rounded), title: Text(error!)),
             ),
           if (busy) const LinearProgressIndicator(),
+          if (error == null && failures > 0)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(children: [
+                const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 8),
+                Text('Reconnecting…', style: TextStyle(color: Theme.of(context).hintColor)),
+              ]),
+            ),
           _hero(s),
           _actions(s),
+          ..._prompts(s),
           ..._sessions(s),
           _live(s),
           if (hist != null) ..._stability(hist!),
@@ -185,19 +203,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       child: Wrap(spacing: 8, runSpacing: 8, children: [
         if (frozen)
           FilledButton.icon(
-              onPressed: busy ? null : () => _act('thaw'),
+              onPressed: busy ? null : () => _act('thaw', {'all': true}),
               icon: const Icon(Icons.play_arrow_rounded),
               label: const Text('Unfreeze all'))
         else
           FilledButton.tonalIcon(
-              onPressed: busy || sessions.isEmpty ? null : () => _act('freeze', {}, 'Freeze every Claude session?'),
+              onPressed: busy || sessions.isEmpty
+                  ? null
+                  : () => _act('freeze', {'all': true}, 'Freeze every Claude session?'),
               icon: const Icon(Icons.pause_rounded),
               label: const Text('Freeze all')),
         if (interrupted > 0)
           FilledButton.icon(
-              onPressed: busy ? null : () => _act('resume'),
+              onPressed: busy ? null : () => _act('resume', {'all': true}, 'Resume all $interrupted sessions?'),
               icon: const Icon(Icons.replay_rounded),
-              label: Text('Resume $interrupted')),
+              label: Text('Resume all ($interrupted)')),
         FilledButton.tonalIcon(
             onPressed: busy ? null : () => _act('exit'),
             icon: const Icon(Icons.public_rounded),
@@ -276,6 +296,41 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ];
   }
 
+  List<Widget> _prompts(Map<String, dynamic> s) {
+    final ps = ((s['prompts'] as List?) ?? []).cast<Map>();
+    if (ps.isEmpty) return [];
+    final t = Theme.of(context);
+    return [
+      Section(
+        title: 'Waiting for your approval',
+        subtitle: 'A resumed session asks before a risky step',
+        children: [
+          for (final p in ps)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(p['label'].toString(), style: t.textTheme.titleSmall!.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text(p['question'].toString(), style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5)),
+                const SizedBox(height: 8),
+                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  OutlinedButton(
+                    onPressed: busy ? null : () => _act('approve', {'id': p['id'], 'yes': false}),
+                    child: const Text('Deny'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: busy ? null : () => _act('approve', {'id': p['id'], 'yes': true}),
+                    child: const Text('Approve'),
+                  ),
+                ]),
+              ]),
+            ),
+        ],
+      ),
+    ];
+  }
+
   Widget _sessionTile(Map x) {
     final frozen = x['frozen'] == true;
     final status = frozen
@@ -304,17 +359,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             child: Text('› ${x['last_prompt']}',
                 style: const TextStyle(fontStyle: FontStyle.italic), maxLines: 4, overflow: TextOverflow.ellipsis),
           ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          TextButton.icon(
+            onPressed: busy ? null : () => _act(frozen ? 'thaw' : 'freeze', {'pid': x['pid']}),
+            icon: Icon(frozen ? Icons.play_arrow_rounded : Icons.pause_rounded),
+            label: Text(frozen ? 'Unfreeze' : 'Freeze'),
+          ),
+          TextButton.icon(
             style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
             onPressed: busy
                 ? null
-                : () => _act('kill', {'pid': x['pid']}, 'Kill "${x['label']}"? It stays resumable.'),
+                : () => _act('kill', {'pid': x['pid']}, 'Kill only "${x['label']}"? It stays resumable.'),
             icon: const Icon(Icons.stop_circle_outlined),
             label: const Text('Kill'),
           ),
-        ),
+        ]),
       ],
     );
   }
@@ -446,6 +505,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'failover': Icons.swap_horiz_rounded,
       'link': Icons.settings_ethernet_rounded,
       'telegram': Icons.send_rounded,
+      'prompt': Icons.help_outline_rounded,
     };
     return Section(
       title: 'Activity',

@@ -155,23 +155,40 @@ def make_handler(ctl, fails: _Fails):
     seen_lock = threading.Lock()
     last_write = {"t": 0.0}
 
+    def one_or_all(a: dict, key: str, one, every):
+        """An action on one session needs its id; "all" must be asked for in so many words.
+        (An empty body once meant "all": one Kill from the phone closed every session.)"""
+        if a.get(key) not in (None, ""):
+            return one(a[key])
+        if a.get("all") is True:
+            return every()
+        raise KeyError(f"{key} (or \"all\": true)")
+
+    def flag(a: dict, key: str) -> bool:
+        if not isinstance(a.get(key), bool):
+            raise KeyError(f"{key} (true or false)")
+        return a[key]
+
     actions = {
-        "freeze": lambda a: ctl.freeze_sessions(),
-        "thaw": lambda a: ctl.thaw_sessions(),
-        "kill": lambda a: ctl.kill_session(int(a["pid"])) if a.get("pid") else ctl.kill_sessions(),
-        "resume": lambda a: ctl.resume_session(a["id"]) if a.get("id") else ctl.resume_all(),
+        "freeze": lambda a: one_or_all(a, "pid", lambda p: ctl.freeze_session(int(p)), ctl.freeze_sessions),
+        "thaw": lambda a: one_or_all(a, "pid", lambda p: ctl.thaw_session(int(p)), ctl.thaw_sessions),
+        "kill": lambda a: one_or_all(a, "pid", lambda p: ctl.kill_session(int(p)), ctl.kill_sessions),
+        "resume": lambda a: one_or_all(a, "id", lambda i: ctl.resume_session(str(i)), ctl.resume_all),
+        "approve": lambda a: ctl.answer_prompt(str(a["id"]), flag(a, "yes")),
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "sync": lambda a: ctl.sync(),
         "restart-throne": lambda a: ctl.restart_throne(),
-        "lock": lambda a: ctl.lock_on() if a.get("on") else ctl.lock_off(),
-        "link": lambda a: ctl.link_on(a["kind"]) if a.get("kind") in ("wifi", "ethernet") else ctl.link_off(),
-        "killswitch": lambda a: ctl.killswitch_on() if a.get("on") else ctl.killswitch_off(),
+        "lock": lambda a: ctl.lock_on() if flag(a, "on") else ctl.lock_off(),
+        "link": lambda a: ctl.link_on(a["kind"]) if a.get("kind") in ("wifi", "ethernet")
+        else ctl.link_off() if "kind" in a and a["kind"] is None else (_ for _ in ()).throw(KeyError("kind")),
+        "killswitch": lambda a: ctl.killswitch_on() if flag(a, "on") else ctl.killswitch_off(),
         "option": lambda a: ctl.set_option(**{k: v for k, v in a.items() if k in OPTION_KEYS}),
     }
 
     class H(BaseHTTPRequestHandler):
         server_version = f"ClaudeLock/{__version__}"
+        protocol_version = "HTTP/1.1"          # keep-alive: the phone polls every few seconds
 
         def log_message(self, fmt, *args):     # quiet: the journal gets only real problems
             pass
@@ -182,8 +199,26 @@ def make_handler(ctl, fails: _Fails):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if code >= 400:                       # an unread body must not leak into the next request
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(data)
+
+        def _body(self) -> bytes:
+            """The request body, with Content-Length or chunked (Dart's HttpClient sends chunked)."""
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                out = b""
+                while len(out) < 65536:
+                    size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if size == 0:
+                        self.rfile.readline()
+                        break
+                    out += self.rfile.read(size)
+                    self.rfile.readline()
+                return out
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            return self.rfile.read(min(n, 65536)) if n else b""
 
         def _auth(self) -> dict | None:
             ip = self.client_address[0]
@@ -218,7 +253,8 @@ def make_handler(ctl, fails: _Fails):
                 return
             try:
                 if u.path == "/v1/status":
-                    return self._send(200, snapshot_json(ctl.snapshot()))
+                    # addresses: the phone keeps its list current when the computer's IP changes
+                    return self._send(200, {**snapshot_json(ctl.snapshot()), "addresses": addresses()})
                 if u.path == "/v1/events":
                     return self._send(200, events(int(q.get("n", ["40"])[0])))
                 if u.path == "/v1/history":
@@ -253,8 +289,9 @@ def make_handler(ctl, fails: _Fails):
             if not dev:
                 return
             try:
-                n = int(self.headers.get("Content-Length", 0) or 0)
-                body = json.loads(self.rfile.read(min(n, 65536)) or b"{}") if n else {}
+                body = json.loads(self._body() or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
             except ValueError:
                 return self._send(400, {"error": "bad JSON"})
             name = u.path.removeprefix("/v1/actions/")

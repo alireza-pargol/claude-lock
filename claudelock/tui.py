@@ -356,6 +356,9 @@ class ClaudeLockTUI(App):
         Binding("R", "resume", "Resume"),
         Binding("K", "kill_one", "Kill one", show=False),
         Binding("g", "telegram", "Telegram"),
+        Binding("a", "approve", "Approve", show=False),
+        Binding("d", "deny", "Deny", show=False),
+        Binding("F", "freeze_one", "Freeze one", show=False),
         Binding("c", "cancel", "Cancel action"),
         Binding("m", "phone", "Pair phone"),
         Binding("p", "profile", "Profile"),
@@ -411,7 +414,8 @@ class ClaudeLockTUI(App):
         self.query_one("#protection").border_title = "Protection"
         self.query_one("#live").border_title = "Live"
         self.query_one("#activity").border_title = "Activity"
-        self.query_one("#sessions").border_title = "Claude sessions  (f freeze/thaw · R resume · K kill one · k kill all)"
+        self.query_one("#sessions").border_title = ("Claude sessions  (F freeze one · f all · R resume · K kill one · "
+                                                    "k all · a/d approve/deny)")
         self.query_one("#stability").border_title = "Stability, last 24 h"
         self.stab_at = 0.0
         self.sub_title = f"v{__version__}"
@@ -588,6 +592,11 @@ class ClaudeLockTUI(App):
 
     def render_sessions(self, s: Snapshot) -> None:
         out: list[Text] = []
+        for i, p in enumerate(s.prompts):
+            t = Text()
+            t.append(f" ❓ {p['label']} is waiting for your approval  (a approve · d deny)\n", style=f"bold {COLORS['warn']}")
+            t.append("   " + p["question"].replace("\n", "\n   ") + "\n", style="")
+            out.append(t)
         for x in s.sessions:
             t = Text()
             if x.frozen:
@@ -846,6 +855,37 @@ class ClaudeLockTUI(App):
 
     def action_telegram(self) -> None:
         self.push_screen(TelegramSetup(self.ctl), lambda changed: changed and self.poll())
+
+    def _prompt_pick(self, yes: bool) -> None:
+        ps = self.snap.prompts if self.snap else []
+        if not ps:
+            self.notify("No session is waiting for an approval")
+            return
+        if len(ps) == 1:
+            return self.run_op(self.ctl.answer_prompt, ps[0]["id"], yes, sudo=False)
+        items = [(p["id"], Text(f"{p['label']}: {p['question'].splitlines()[-1][:90]}")) for p in ps]
+        self.push_screen(SessionPicker("Approve which one?" if yes else "Deny which one?", items),
+                         lambda v: v and self.run_op(self.ctl.answer_prompt, v, yes, sudo=False))
+
+    def action_approve(self) -> None:
+        self._prompt_pick(True)
+
+    def action_deny(self) -> None:
+        self._prompt_pick(False)
+
+    def action_freeze_one(self) -> None:
+        s = self.snap
+        if not s or not s.sessions:
+            self.notify("No Claude sessions running")
+            return
+        items = [(str(x.pid), Text(("❄ unfreeze  " if x.frozen else "freeze  ") + x.label)) for x in s.sessions]
+
+        def picked(v):
+            if not v:
+                return
+            x = next(y for y in s.sessions if str(y.pid) == v)
+            self.run_op(self.ctl.thaw_session if x.frozen else self.ctl.freeze_session, x.pid, sudo=False)
+        self.push_screen(SessionPicker("Freeze or unfreeze one session", items), picked)
 
     def action_kill_one(self) -> None:
         s = self.snap
