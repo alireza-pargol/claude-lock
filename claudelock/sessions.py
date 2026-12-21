@@ -194,7 +194,7 @@ def live() -> list[Session]:
                 s.started = os.stat(f"/proc/{pid}").st_mtime
             except OSError:
                 pass
-        s.frozen = _proc_state(pid) == "T"
+        s.frozen = is_frozen(pid)
         res.append(s)
     res.sort(key=lambda s: -s.started)
     return res
@@ -258,13 +258,82 @@ def frozen_state() -> dict:
     return _load(FROZEN, {})
 
 
+def _cgroup(pid: int) -> Path | None:
+    try:
+        for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                return Path("/sys/fs/cgroup" + line[3:])
+    except OSError:
+        pass
+    return None
+
+
+def _unit(pid: int) -> str:
+    return f"claude-lock-{pid}.scope"
+
+
+def _cg_frozen(pid: int) -> bool:
+    """True when pid sits frozen in its own claude-lock scope (cgroup v2 freezer)."""
+    cg = _cgroup(pid)
+    if not cg or cg.name != _unit(pid):
+        return False
+    try:
+        return (cg / "cgroup.freeze").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+def _cg_freeze(pid: int, on: bool) -> bool:
+    """Freeze or thaw pid with the cgroup v2 freezer, after moving it into a scope of its own.
+
+    Why not SIGSTOP: a stopped foreground job is reported to the shell that started it, which then
+    takes the terminal back. Claude Code's mouse tracking is still on in the terminal, so every mouse
+    move lands at the shell prompt as "35;97;25M..." garbage, and after SIGCONT Claude only runs in the
+    background (the shell owns the terminal) until someone types fg. A cgroup freeze is invisible to
+    the parent shell: the terminal stays Claude's, input just waits until it is thawed."""
+    unit = _unit(pid)
+    cg = _cgroup(pid)
+    if not cg:
+        return False
+    if cg.name != unit:
+        if not on:
+            return False
+        r = system.run(["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                        "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+                        unit, "fail", "3", "PIDs", "au", "1", str(pid),
+                        "Description", "s", "Claude Code session (Claude Lock)",
+                        "CollectMode", "s", "inactive-or-failed", "0"], 10)
+        if r.returncode != 0:
+            return False
+        for _ in range(40):                     # the move is a systemd job: wait for it
+            cg = _cgroup(pid)
+            if cg and cg.name == unit:
+                break
+            time.sleep(0.05)
+        else:
+            return False
+    if system.run(["systemctl", "--user", "freeze" if on else "thaw", unit], 15).returncode != 0:
+        try:                                     # systemd < 246 or a hiccup: write the knob ourselves
+            (cg / "cgroup.freeze").write_text("1" if on else "0")
+        except OSError:
+            return False
+    return _cg_frozen(pid) == on
+
+
+def is_frozen(pid: int) -> bool:
+    return _proc_state(pid) == "T" or _cg_frozen(pid)
+
+
 def freeze(pids: list[int] | None = None) -> list[int]:
-    """SIGSTOP Claude processes not already stopped (all of them, or just pids). A stopped
-    process sends nothing at all."""
+    """Freeze Claude processes not already frozen (all of them, or just pids). A frozen process
+    sends nothing at all. cgroup freezer first (the terminal stays usable), SIGSTOP if that fails."""
     alive = system.claude_pids()
     done = []
     for pid in (alive if pids is None else [p for p in pids if p in alive]):
-        if _proc_state(pid) == "T":
+        if is_frozen(pid):
+            continue
+        if _cg_freeze(pid, True):
+            done.append(pid)
             continue
         try:
             os.kill(pid, signal.SIGSTOP)
@@ -279,18 +348,25 @@ def freeze(pids: list[int] | None = None) -> list[int]:
     return done
 
 
-def thaw(pids: list[int] | None = None) -> int:
-    """SIGCONT the processes we stopped (and any Claude process left stopped); or just pids."""
-    alive = set(system.claude_pids())
-    every = (set(frozen_state().get("pids", [])) & alive) | {p for p in alive if _proc_state(p) == "T"}
-    todo = every if pids is None else {p for p in pids if p in alive}
-    n = 0
-    for pid in todo:
+def _unfreeze(pid: int) -> bool:
+    ok = False
+    if _cg_frozen(pid):
+        ok = _cg_freeze(pid, False)
+    if _proc_state(pid) == "T" or not ok:
         try:
             os.kill(pid, signal.SIGCONT)
-            n += 1
+            ok = True
         except OSError:
             pass
+    return ok
+
+
+def thaw(pids: list[int] | None = None) -> int:
+    """Unfreeze the processes we froze (and any Claude process left frozen); or just pids."""
+    alive = set(system.claude_pids())
+    every = (set(frozen_state().get("pids", [])) & alive) | {p for p in alive if is_frozen(p)}
+    todo = every if pids is None else {p for p in pids if p in alive}
+    n = sum(1 for pid in todo if _unfreeze(pid))
     left = sorted((set(frozen_state().get("pids", [])) - todo) & alive) if pids is not None else []
     if left:
         st = frozen_state()
@@ -302,10 +378,12 @@ def thaw(pids: list[int] | None = None) -> int:
 
 
 def kill(pids: list[int] | None = None) -> int:
-    """SIGTERM (after SIGCONT, so a frozen process can handle it), then SIGKILL what is left."""
+    """SIGTERM (after unfreezing, so a frozen process can handle it), then SIGKILL what is left."""
     everything = pids is None
     pids = system.claude_pids() if pids is None else pids
     for pid in pids:
+        if _cg_frozen(pid):
+            _cg_freeze(pid, False)
         for sig in (signal.SIGCONT, signal.SIGTERM):
             try:
                 os.kill(pid, sig)

@@ -41,7 +41,7 @@ class Config:
     service: str = "claude-lock.service"
     interval: int = 4                         # seconds between checks
     fails_to_kill: int = 2                    # consecutive failed checks before acting
-    on_drop: str = "freeze"                   # "freeze": pause Claude (SIGSTOP), resume it in place; "kill"
+    on_drop: str = "freeze"                   # "freeze": pause Claude (cgroup freezer), resume it in place; "kill"
     freeze_max: int = 600                     # seconds frozen before falling back to kill + auto-resume
     ok_to_recover: int = 3                    # consecutive good checks before thawing / resuming
 

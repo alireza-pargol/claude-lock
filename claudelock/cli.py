@@ -217,7 +217,7 @@ def main(argv=None) -> None:
     rs = sub.add_parser("resume", help="reopen an interrupted session (or all) and let Claude continue")
     rs.add_argument("id", nargs="?", default="all", help="session id (prefix) or 'all'")
     rs.add_argument("--no-prompt", action="store_true", help="just reopen it, do not ask Claude to continue")
-    sub.add_parser("freeze", help="pause every Claude session now (SIGSTOP)")
+    sub.add_parser("freeze", help="pause every Claude session now (cgroup freezer)")
     sub.add_parser("thaw", help="let frozen Claude sessions carry on")
     ks = sub.add_parser("killswitch", help="kernel rule that rejects direct packets to Anthropic")
     ks.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])

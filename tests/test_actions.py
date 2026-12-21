@@ -37,6 +37,8 @@ sessions.os = type("FakeOS", (), {"kill": staticmethod(lambda pid, sig: calls.ap
                                   "__getattr__": lambda self, k: getattr(os, k)})()
 sessions.os = __import__("types").SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith("__")})
 sessions.os.kill = lambda pid, sig: calls.append(("signal", pid, sig))
+sessions._cg_freeze = lambda pid, on: False   # no real cgroups: the SIGSTOP fallback is what gets recorded
+sessions._cg_frozen = lambda pid: False
 sessions.time = __import__("types").SimpleNamespace(time=__import__("time").time, sleep=lambda s: None)
 system.killswitch_apply = lambda ranges, interactive=True: calls.append(("nft", "apply")) or True
 system.killswitch_remove = lambda: calls.append(("nft", "remove"))

@@ -100,8 +100,12 @@ an action short.
 
 ## 4. What happens when the route drops
 
-1. After 2 failed checks the watchdog **freezes** every Claude process (`SIGSTOP`). A frozen
-   process sends nothing at all — as safe as killing it, but no work is lost.
+1. After 2 failed checks the watchdog **freezes** every Claude process. A frozen
+   process sends nothing at all — as safe as killing it, but no work is lost. Each process is moved
+   into a systemd scope of its own (`claude-lock-<pid>.scope`) and frozen with the cgroup v2
+   freezer, so the shell it runs in does not notice: the terminal stays Claude's, nothing is typed
+   at the prompt, and it carries on in the foreground when thawed. (`SIGSTOP` is only the fallback
+   when that is not possible.)
 2. Meanwhile it **reconnects** the locked link if that is what dropped (`nmcli`), and, if you set
    **backup profiles**, switches to the next one after `failover_after` seconds.
 3. When 3 checks in a row pass again, it **thaws** the sessions: Claude retries its request and
@@ -340,6 +344,10 @@ proxy env, watchdog) and unfreezes every session.
 - **"Kill-switch missing"** (e.g. after a reboot before the unit ran): switch it on again.
 - **Claude is frozen and the route is fine**: *Unfreeze all*, `claude-lock thaw`. The watchdog
   thaws by itself after 3 good checks.
+- **Garbage like `35;97;25M35;90;25M…` at a shell prompt, Claude gone to the background**: that
+  session was frozen by an older version with `SIGSTOP` (the shell took the terminal back and
+  printed the mouse moves). Press Ctrl+C to clear the line and type `fg`. Current versions freeze
+  without the shell noticing.
 - **A session was not reopened**: it was idle (nothing to continue), stopped by you with Esc, or
   interrupted 3 times in 30 min. *Interrupted → Resume* reopens it by hand.
 - **The phone cannot reach the computer** / "No route": is a VPN (Throne) on the phone? Let it
@@ -374,6 +382,7 @@ claudelock/throne.py     Throne's database and process
 claudelock/api.py        the phone API
 claudelock/telegram.py   the bot
 claudelock/gui.py, tui.py, cli.py    the three faces
+scripts/icon.py          the icon: one SVG, rendered for desktop, Android and iOS
 claudelock/rules.json    domains, hosts, ranges, countries: shared by every part
 mobile/                  the Flutter phone app
 ```
