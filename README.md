@@ -1,196 +1,425 @@
 # Claude Lock
 
-Pin every Claude client (Claude Code, the VS Code extension, claude.ai in the browser) to **one
-[Throne](https://github.com/throneproj/Throne) proxy profile**, optionally to **one link** (Claude on
-Wi-Fi and the rest on the LAN, or the other way round), and **freeze every Claude session the moment
-the route drops**, so nothing ever leaks out over the wrong connection. When the route is back the
-sessions simply carry on; sessions that had to be killed are reopened and told to continue.
+Keep every Claude client — Claude Code in the terminal, the VS Code extension, claude.ai in the
+browser, and the Claude / Claude Duet apps on your phone — on **one proxy route you chose**, and
+never let it leak out over another one.
 
-One app, three faces over the same core:
+- **Pin** Claude to one [Throne](https://github.com/throneproj/Throne) profile, optionally to one
+  network card (Claude on Wi-Fi and the rest on the LAN, or the other way round).
+- **Block** every other way out: `/etc/hosts` and a kernel kill-switch (nftables).
+- **Freeze** every Claude session the moment the route drops, and let it carry on by itself when
+  the route is back. Sessions that had to be closed are **reopened and told to continue**.
+- **See** everything live: proxy, exit country, sessions in detail, 24 h stability, activity.
+- **Control** it from the desktop app, the terminal, the command line, **your phone**, or **your own
+  Telegram bot**.
 
 | | |
 |---|---|
-| **Desktop app** (GTK 4 / libadwaita) | `claude-lock` or *Claude Lock* in the app menu |
-| **Terminal UI** (Textual), for SSH and servers | `claude-lock tui` (opens by itself when there is no display) |
-| **CLI**, for scripts | `claude-lock status`, `on`, `off`, `wifi on`, `profile 28`, … |
+| **Desktop app** (GTK 4 / libadwaita) | *Claude Lock* in the app menu, or `claude-lock` |
+| **Terminal UI** (Textual) — for SSH and servers | `claude-lock tui` (opens by itself without a display) |
+| **CLI** — for scripts | `claude-lock status`, `on`, `off`, `lan on`, `sessions`, `resume` … |
+| **Phone app** (Android, iOS) | [latest release](https://github.com/alireza-pargol/claude-lock/releases/latest) |
+| **Telegram** | your own bot: alerts, and `/cl` commands |
 
-## What the lock does
+---
 
-| Piece | Where |
-|---|---|
-| Route rule *Claude lock (pinned)* sends Claude's domains to the chosen profile | Throne's DB, route profile *Bypass Iran* |
-| Direct access to Claude's hosts is blocked | `/etc/hosts` block |
-| Claude Code goes through Throne's mixed port | `env` in `~/.claude/settings.json` |
-| Watchdog checks `api.anthropic.com` through the proxy every 4 s and freezes Claude after 2 failures | `systemctl --user status claude-lock` |
-| Kernel kill-switch: nftables rejects any packet sent straight to Anthropic's API ranges, and a root unit loads it at boot | `table inet claude_lock`, `claude-lock-killswitch.service` |
-| *Wi-Fi only* / *LAN only*: the profile's outbound is bound to that card (`sockopt.interface` for Xray, `bind_interface` for sing-box); if that card also holds the default route, its metric is raised so everything else leaves over the other link | Throne's DB, NetworkManager |
+## Contents
 
-## When the route drops
+1. [Install on Linux](#1-install-on-linux)
+2. [First run](#2-first-run)
+3. [Everyday use](#3-everyday-use)
+4. [What happens when the route drops](#4-what-happens-when-the-route-drops)
+5. [Claude sessions: freeze, kill, resume](#5-claude-sessions-freeze-kill-resume)
+6. [Wi-Fi only / LAN only](#6-wi-fi-only--lan-only)
+7. [Kill-switch, exit country, backup profiles](#7-kill-switch-exit-country-backup-profiles)
+8. [Phone app](#8-phone-app)
+9. [Telegram bot](#9-telegram-bot)
+10. [Command reference](#10-command-reference)
+11. [Settings](#11-settings)
+12. [Files it touches](#12-files-it-touches)
+13. [Troubleshooting](#13-troubleshooting)
+14. [Update and uninstall](#14-update-and-uninstall)
+15. [Development](#15-development)
+16. [راهنمای سریع فارسی](#16-راهنمای-سریع-فارسی)
 
-1. After 2 failed checks the watchdog **freezes** every Claude process (`SIGSTOP`). A frozen process
-   sends nothing, so this is as safe as killing it, but no work is lost.
-2. Meanwhile it **reconnects** the locked link if that is what dropped, and, if you listed
-   **backup profiles**, switches to the next one after `failover_after` seconds.
-3. When 3 checks in a row pass again, it **thaws** the sessions; Claude retries its request and
-   continues where it was.
-4. If the route stays down longer than `freeze_max` (10 min), the sessions are **killed**, and the
-   ones that were in the middle of a task are remembered. When the route is back they are
-   **reopened** (`claude --resume <id> "<continue prompt>"`, in a new terminal or tmux) and told to
-   continue. A session interrupted 3 times within 30 min is not reopened again automatically.
+---
 
-"In the middle of a task" comes from Claude Code itself: `~/.claude/sessions/<pid>.json` (status
-`busy`) and the end of the conversation in `~/.claude/projects/…/<id>.jsonl` (a tool call or a
-prompt still waiting for an answer). Sessions that died while busy for any other reason (crash,
-OOM) are listed as *interrupted* too, for resuming by hand.
+## 1. Install on Linux
 
-`on_drop = "kill"` in the config brings back the old behaviour (kill at once, reopen later).
+Needs Python ≥ 3.11 and [Throne](https://github.com/throneproj/Throne) with a working profile for
+Claude. The desktop app also needs GTK 4 and libadwaita ≥ 1.5:
 
-## Exit check
-
-Every 5 min the watchdog fetches `claude.ai/cdn-cgi/trace` **through the same route Claude uses**
-and records the IP and country Claude really comes out of. A changed IP is logged; an exit in one
-of `blocked_countries` is treated like a dropped route (sessions are frozen) until it changes.
-
-Actions that change Throne's database stop Throne, change it, start it again and wait for the
-proxy. Meanwhile the watchdog **holds fire** (a maintenance flag), so a planned restart never kills
-your sessions. Every Throne change is preceded by a backup in `~/.local/state/claude-lock/`
-(the newest 15 are kept).
-
-## Live status
-
-The status is never cached. Every 3 s the app reads:
-
-- **Proxy**: a real HTTPS request through Throne, with latency (and a sparkline).
-- **Claude traffic**: the live sockets from Throne to the profile's server, and which interface they
-  are bound to. With *Wi-Fi only* on, it says *verified* only when every one of them is on Wi-Fi.
-- **Watchdog**: its own heartbeat file, so *armed* means it actually checked a few seconds ago,
-  not only that systemd says it is running.
-- **Kill-switch**: proved live, without root: a direct connection to Anthropic must be refused.
-- **Direct traffic**: established connections to Anthropic that bypass the proxy (should be none).
-- **Exit**: IP, country and Cloudflare location Claude comes out of.
-- **Wi-Fi / LAN**, **Throne**.
-- **Claude sessions**: title, folder, terminal or VS Code, working / idle / frozen, model, context
-  size, last prompt; kill one, freeze all, resume the interrupted ones.
-- **Stability**: uptime per hour for the last 24 h, latency, and uptime per profile.
-
-## CLI
-
-```
-claude-lock status [--json] [-w]   what is on, and whether it is live
-claude-lock on | off               turn the whole lock on / undo all of it
-claude-lock wifi on | off          Claude over Wi-Fi only (the rest on the LAN) / any route
-claude-lock lan on | off           Claude over the LAN only (the rest on Wi-Fi) / any route
-claude-lock sessions [--json]      every Claude session in detail, and the interrupted ones
-claude-lock resume [ID|all]        reopen an interrupted session and tell Claude to continue
-claude-lock freeze | thaw          pause every Claude session now / let them carry on
-claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
-claude-lock killswitch on | off    the nftables kill-switch
-claude-lock exit                   which IP and country Claude comes out of, right now
-claude-lock history [-H 24]        uptime and latency per hour and per profile
-claude-lock failover [ID…|off]     backup profiles, tried in order when the pinned one stays down
-claude-lock telegram setup|detect|test|on|off|listen|no-listen|forget   your own bot
-claude-lock phone [pair NAME|on|off|unpair ID]   the phone app: pair with a QR code, list devices
-claude-lock update [--check]       update this computer from GitHub
-claude-lock profile [ID|name]      list profiles, or switch Claude to one
-claude-lock sync                   adopt the profile picked in Throne's own window
-claude-lock restart-throne         restart Throne without tripping the watchdog
-claude-lock kill [PID]             kill all Claude sessions (or one) now; they stay resumable
-claude-lock events [-n 20]         recent activity
-claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe for testing)
-```
-
-`claude-lock-sync` still works and runs `claude-lock sync`.
-
-## Install / update
-
-```
+```bash
+sudo apt install python3-gi gir1.2-adw-1      # Debian / Ubuntu (Fedora: python3-gobject libadwaita)
+git clone https://github.com/alireza-pargol/claude-lock.git
+cd claude-lock
 ./install.sh
 ```
 
-It creates a venv in `~/.local/share/claude-lock/venv` (editable, so changes in this folder apply
-at once), links `~/.local/bin/claude-lock`, adds the menu entry and icon, and, if a watchdog is
-already running, moves it onto the new code (only while the proxy is live).
-The desktop app needs `python3-gi` and `gir1.2-adw-1` (libadwaita ≥ 1.5); the terminal UI and CLI
-only need Python ≥ 3.11.
+`install.sh` creates a venv in `~/.local/share/claude-lock/venv` (editable: the app runs from this
+folder), links `~/.local/bin/claude-lock`, and adds *Claude Lock* to the app menu. It never turns
+anything on by itself.
 
-`./install.sh --uninstall` removes the app (run `claude-lock off` first).
+## 2. First run
 
-## Telegram: your own bot
+1. **Pick the profile** Claude should use: *Profile → Change* in the app, or
+   `claude-lock profile` (list) and `claude-lock profile 28` (by id or part of the name).
+2. **Turn the lock on**: the *Claude lock* switch, or `claude-lock on`. It asks for your sudo
+   password once (for `/etc/hosts` and the kill-switch). It:
+   - adds the route rule *Claude lock (pinned)* in Throne, so Claude's domains go to that profile;
+   - points Claude Code at Throne's proxy (`env` in `~/.claude/settings.json`);
+   - blocks direct access to Claude in `/etc/hosts`, and loads the kernel kill-switch;
+   - starts the watchdog (`systemctl --user status claude-lock`).
+3. Check that the big status says **Locked & live**, and *Exit* shows the country you expect.
 
-Make a bot with [@BotFather](https://t.me/BotFather), then set it up in the app (*Telegram*
-group), the terminal UI (`g`) or the CLI:
+Every change to Throne's database stops Throne, changes it and starts it again; a backup comes
+first (`~/.local/state/claude-lock/throne.db.before-*`, newest 15 kept), and the watchdog holds
+fire meanwhile so a planned restart never freezes your sessions.
+
+## 3. Everyday use
+
+You do not have to do anything: the watchdog checks `api.anthropic.com` **through the proxy**
+every 4 s. The app shows, refreshed every 3 s and never cached:
+
+| Row | Means |
+|---|---|
+| **Proxy** | a real HTTPS request through Throne, with latency (and a sparkline) |
+| **Claude traffic** | live sockets from Throne to the profile's server, and the card they leave on |
+| **Exit** | the IP, country and Cloudflare location Claude really comes out of |
+| **Kill-switch** | proved live without root: a direct connection to Anthropic must be refused |
+| **Watchdog** | its own heartbeat: *armed* means it really checked a few seconds ago |
+| **Wi-Fi / LAN / Throne** | the links, which one is the default route, Throne running |
+| **Claude sessions** | every session in detail (see section 5) |
+| **Stability** | uptime per hour for 24 h, median and p95 latency, drops, uptime per profile |
+| **Activity** | everything that happened: drops, freezes, resumes, switches, phone actions |
+
+**Actions never lock the window.** Switching a profile or a lock runs as its own background
+process; the switch shows your choice at once, the bar at the top shows progress and a **Cancel**
+button. Changed your mind? Flip the switch back: the newer action replaces the running one. A
+cancelled action always starts Throne again if it had stopped it. Closing the window does not cut
+an action short.
+
+## 4. What happens when the route drops
+
+1. After 2 failed checks the watchdog **freezes** every Claude process (`SIGSTOP`). A frozen
+   process sends nothing at all — as safe as killing it, but no work is lost.
+2. Meanwhile it **reconnects** the locked link if that is what dropped (`nmcli`), and, if you set
+   **backup profiles**, switches to the next one after `failover_after` seconds.
+3. When 3 checks in a row pass again, it **thaws** the sessions: Claude retries its request and
+   simply continues.
+4. If the route stays down longer than `freeze_max` (10 min by default), the sessions are
+   **killed**. The ones that were in the middle of a task are remembered, and when the route is
+   back they are **reopened** with `claude --resume <id> "<continue prompt>"` in a new terminal
+   (or tmux) — the conversation is the same one, and Claude is told to check what was done and
+   continue. A session interrupted 3 times within 30 min is not reopened automatically again.
+
+You get a desktop notification (and a Telegram message, if set up) at each step. Prefer the old
+behaviour? *When the route drops → Action: Kill, then reopen*, or `claude-lock on-drop kill`.
+
+> Sessions of the **VS Code extension** are reopened in a terminal: nothing outside VS Code can
+> open them in its panel again. The conversation is the same, so VS Code shows it too.
+
+## 5. Claude sessions: freeze, kill, resume
+
+The app reads what Claude Code itself writes (`~/.claude/sessions/<pid>.json` and the
+conversation in `~/.claude/projects/…/<id>.jsonl`), so for each session it knows: title, folder,
+terminal or VS Code, **working / idle / frozen**, model, context size, tokens written, last prompt.
+
+| | Desktop app | TUI | CLI |
+|---|---|---|---|
+| List in detail | *Claude sessions* (expand a row) | sessions card | `claude-lock sessions` |
+| Freeze / unfreeze all | *Freeze all* | `f` | `claude-lock freeze` / `thaw` |
+| Kill one / all | *Kill* in a row / *Kill all* | `K` / `k` | `claude-lock kill [PID]` |
+| Resume interrupted | *Interrupted → Resume* | `R` | `claude-lock resume [ID\|all]` |
+
+*Interrupted* lists sessions that were killed (by the watchdog or by hand) and sessions that
+**died while working** for any other reason (crash, out of memory). Killing by hand keeps them
+resumable too.
+
+Where resumed sessions open: `resume_in = "auto"` (your terminal: gnome-terminal, konsole, kgx,
+kitty, alacritty, xterm), `"tmux"` (detached, attach from anywhere incl. SSH), or
+`"tmux+terminal"`.
+
+## 6. Wi-Fi only / LAN only
+
+Bind Claude's proxy traffic to one card (`sockopt.interface` for Xray, `bind_interface` for
+sing-box), and send everything else over the other:
+
+- **Wi-Fi only** — Claude over Wi-Fi, downloads and video over the LAN: `claude-lock wifi on`
+- **LAN only** — Claude on the cable, everything else over Wi-Fi: `claude-lock lan on`
+
+If Claude's card is also the default route while the other card is up, its NetworkManager route
+metric is raised so the rest of the system leaves over the other one (`reroute_rest = true`);
+turning the lock off restores it. The *Claude traffic* row says **verified** only when every live
+connection really leaves on the chosen card. If that card drops, Claude stays frozen (it never
+falls back to the other one) and the watchdog tries to reconnect it.
+
+## 7. Kill-switch, exit country, backup profiles
+
+**Kernel kill-switch** (`claude-lock killswitch on|off`): an nftables table rejects any packet sent
+straight to Anthropic's API ranges, even from an app that ignores the proxy. It runs before
+Throne's own TUN redirect, and a root unit (`claude-lock-killswitch.service`) loads it at every
+boot. The watchdog reloads it if it goes missing (when sudo is cached). Note: it blocks **every**
+program that reaches the Anthropic API directly, not only Claude — other projects must use the
+proxy too.
+
+**Exit check** (`claude-lock exit`): every 5 min the watchdog fetches `claude.ai/cdn-cgi/trace`
+through the same route Claude uses. A new IP is logged; an exit in one of `blocked_countries`
+counts as a dropped route (sessions are frozen) until it changes.
+
+**Backup profiles** (*When the route drops → Backup profiles → +*, or
+`claude-lock failover 22 28`): tried in order when the pinned profile stays down while your link
+is fine, after `failover_after` seconds (`claude-lock failover --after 60`).
+
+**Direct traffic**: if any connection reaches Anthropic without the proxy, the status turns
+yellow and says so.
+
+## 8. Phone app
+
+Watch and control the lock from your phone — status, sessions (freeze, kill, resume), live
+checks, stability, activity, profile switch — and check your **phone's own** Claude route.
+
+### Install
+
+- **Android**: on the phone open the
+  [latest release](https://github.com/alireza-pargol/claude-lock/releases/latest) and tap
+  `claude-lock-X.Y.Z.apk`; allow installing from the browser if asked. Later versions install over
+  it, and the app tells you when one is out (*Update* in the banner, or *About → Check for
+  updates*).
+- **iOS**: Apple allows no install from a link. The release's `-unsigned.ipa` can be installed with
+  [SideStore](https://sidestore.io) or AltStore.
+- With a USB cable: `adb install -r claude-lock-X.Y.Z.apk`.
+
+### Pair with the computer
+
+1. On the computer: *Phone → Pair a phone* (or `claude-lock phone pair "My phone"`; TUI: `m`).
+   This turns *Phone access* on and shows a QR code.
+2. In the app: **Pair with a computer** and scan it (or copy the link and *Paste a pairing link*).
+
+The phone talks **straight to your computer** over HTTPS on port 8743 — no cloud, no website. The
+computer's certificate is pinned from the QR code, each phone gets its own token (kept only as a
+hash on the computer, in the Keystore / Keychain on the phone), and *Phone* lists the paired
+phones with *Remove*. At home both just need the same network (the computer on your phone's
+hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. Actions that need
+your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
+
+### This phone
+
+The *This phone* tab checks where **Claude and Claude Duet on the phone** come out (IP, country)
+and turns red in a blocked country. Phones do not let one app control another, so the lock itself
+lives in your phone's VPN app — Throne for Android, sing-box, v2rayNG, Hiddify, v2Box…:
+
+1. Add a route rule: the domains shown in the app (copy button) → your Claude profile, never
+   *direct*. They come from [`claudelock/rules.json`](claudelock/rules.json).
+2. Android: *VPN settings → your VPN app → Always-on VPN + Block connections without VPN* (the
+   app opens that screen). That is the phone's kill-switch.
+3. Pull down to check again.
+
+## 9. Telegram bot
+
+Your own bot — it stays yours for anything else you build on it.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
+2. In the app: *Telegram → Bot*, paste the token, **Check**, send `/start` to the bot from
+   Telegram, press **Detect** (fills in your chat id), **Save**. Then switch on **Alerts** and, if
+   you want, **Answer /cl commands**. TUI: `g`. CLI:
+
+   ```bash
+   claude-lock telegram setup --token 123456:ABC…
+   claude-lock telegram detect                   # after sending /start to the bot
+   claude-lock telegram setup --chat 123456789 --listen
+   claude-lock telegram test
+   ```
+
+- **Alerts**: drops, freezes, kills, resumes, failovers, exit-country warnings.
+- **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`, `/cl thaw`,
+  `/cl kill`, `/cl exit`, `/cl history`. Only your chat ids get answers.
+- The token lives in `~/.config/claude-lock/telegram.env` (mode 0600), never in `config.toml`.
+  Several chats: `--chat 111,222`. Telegram blocked? `--proxy http://127.0.0.1:2080`.
+- **Only one program can read a bot's messages.** With *Answer /cl commands* on, Claude Lock reads
+  them and hands every other message to your own command (`--forward ~/bin/handler`, which gets
+  `TG_TEXT`, `TG_CHAT`, `TG_ALLOWED`, `TG_UPDATE`). Already have a program reading the bot? Leave
+  listening off and let it call `claude-lock tg <words>`, which prints the answer.
+
+## 10. Command reference
 
 ```
-claude-lock telegram setup --token 123456:ABC…      # checked with Telegram before saving
-# send /start to your bot from Telegram, then:
-claude-lock telegram detect                         # shows your chat id
-claude-lock telegram setup --chat 123456789 --listen
-claude-lock telegram test
+claude-lock                        the desktop app (the terminal UI over SSH / without a display)
+claude-lock tui                    the terminal UI
+claude-lock status [--json] [-w]   what is on and whether it is live (-w: refresh every 3 s)
+claude-lock on | off               turn the whole lock on / undo all of it
+claude-lock profile [ID|name]      list Throne profiles, or switch Claude to one
+claude-lock sync                   adopt the profile picked in Throne's own window
+claude-lock wifi on | off          Claude over Wi-Fi only (the rest on the LAN)
+claude-lock lan on | off           Claude over the LAN only (the rest on Wi-Fi)
+claude-lock killswitch on | off    the nftables kill-switch
+claude-lock exit                   which IP and country Claude comes out of, right now
+claude-lock sessions [--json]      every Claude session in detail, and the interrupted ones
+claude-lock freeze | thaw          pause every Claude session now / let them carry on
+claude-lock kill [PID]             kill all Claude sessions (or one); they stay resumable
+claude-lock resume [ID|all]        reopen an interrupted session and tell Claude to continue
+claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
+claude-lock failover [ID…|off]     backup profiles (--after SECONDS)
+claude-lock history [-H 24]        uptime and latency per hour and per profile
+claude-lock events [-n 20]         recent activity
+claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
+claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
+claude-lock restart-throne         restart Throne without tripping the watchdog
+claude-lock update [--check]       update this computer from GitHub
+claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe for testing)
 ```
 
-The token and chat IDs are kept in `~/.config/claude-lock/telegram.env` (mode 0600), never in
-`config.toml`. Several chats: `--chat 111,222`. If Telegram is blocked: `--proxy http://127.0.0.1:2080`.
+Terminal UI keys: `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
+`s` sync · `t` restart Throne · `f` freeze/thaw · `R` resume · `K` kill one · `k` kill all ·
+`m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
 
-- **Alerts**: drops, freezes, kills, resumes, failovers and exit-country warnings.
-- **Commands** (`--listen`): `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`,
-  `/cl thaw`, `/cl kill`, `/cl exit`, `/cl history`. Only your chat IDs get answers.
-- **The bot stays yours.** Telegram lets only one program read a bot's messages, so:
-  - with `--listen`, Claude Lock reads them and hands every other message (and messages from other
-    chats, flagged) to your own command: `--forward ~/bin/my-handler` (it gets `TG_TEXT`,
-    `TG_CHAT`, `TG_ALLOWED`, `TG_UPDATE` as environment variables);
-  - or leave listening off, keep your own program reading the bot, and let it call
-    `claude-lock tg <words>` for the `/cl` messages (it prints the answer).
+## 11. Settings
 
-## Phone app (Android, iOS)
+`~/.config/claude-lock/config.toml` (`claude-lock config` prints the path). Missing keys use the
+defaults; most of them can be changed in the app.
 
-Watch and control the lock from the phone: status, sessions (freeze, kill, resume), live checks,
-stability, activity, profile switch. Its **This phone** tab checks where Claude and Claude Duet
-on the phone come out, and shows how to lock the phone's own VPN app (Throne for Android,
-sing-box, v2rayNG…) to the Claude profile.
+| Key | Default | |
+|---|---|---|
+| `throne_db`, `throne_dir` | `~/.config/Throne/config/throne.db`, `/opt/Throne` | where Throne lives |
+| `route_profile_id` | `2` | Throne route profile that gets the Claude rule |
+| `profile_id` | | the pinned profile (kept in sync with the rule) |
+| `proxy` | `http://127.0.0.1:2080` | Throne's mixed inbound |
+| `interval`, `fails_to_kill` | `4`, `2` | seconds between checks, failures before acting |
+| `on_drop` | `"freeze"` | or `"kill"` |
+| `freeze_max` | `600` | seconds frozen before killing (and later reopening) |
+| `ok_to_recover` | `3` | good checks in a row before thawing / reopening |
+| `auto_resume` | `true` | reopen sessions killed mid-task |
+| `resume_in` | `"auto"` | `gnome-terminal`, `konsole`, `tmux`, `tmux+terminal` … |
+| `resume_prompt` | *(continue the task…)* | what Claude is told when reopened |
+| `resume_max` | `3` | automatic reopens per session in 30 min |
+| `reroute_rest` | `true` | move the default route off Claude's card |
+| `auto_reconnect` | `true` | bring the locked card back up when it drops |
+| `failover_profiles`, `failover_after` | `[]`, `60` | backup profiles |
+| `exit_check_every` | `300` | seconds between exit checks |
+| `freeze_on_bad_exit` | `true` | treat a blocked exit country like a drop |
+| `kill_switch` | `true` | load the nftables kill-switch with the lock |
+| `api_enabled`, `api_port` | `false`, `8743` | phone access |
+| `telegram`, `telegram_listen`, `telegram_forward`, `telegram_proxy` | | the bot |
+| `domains_suffix`, `hosts_names`, `block_ranges`, `blocked_countries` | from `rules.json` | entries you add here are **added** to the shared rules |
 
-1. **Install**: open the latest [release](https://github.com/alireza-pargol/claude-lock/releases/latest)
-   on the phone and tap `claude-lock-X.Y.Z.apk` (Android). The app shows when a newer one is out.
-   iOS: Apple allows no install from a link; the unsigned `.ipa` works with SideStore / AltStore.
-2. **Pair**: on the computer *Phone → Pair a phone* (or `claude-lock phone pair "My phone"`),
-   then scan the QR code in the app.
+The domains, hosts, IP ranges and countries come from
+[`claudelock/rules.json`](claudelock/rules.json), shared with the phone app: a new domain added
+there reaches every install and phone.
 
-The phone talks straight to this computer over HTTPS (port 8743): no cloud, no website. The
-certificate is pinned from the QR code, each phone has its own token (stored only as a hash here,
-in the Keystore/Keychain there) and can be removed one by one. At home the same Wi-Fi is enough;
-outside, install Tailscale on both. Actions that need the sudo password are refused from the
-phone instead of opening a dialog on an unattended screen.
+## 12. Files it touches
 
-## One version everywhere
+| What | Where |
+|---|---|
+| Route rule, profile binding | Throne's DB (backed up first) |
+| Proxy for Claude Code | `env` in `~/.claude/settings.json` (backed up first) |
+| Direct-access block | `/etc/hosts` (between `# BEGIN claude-lock` / `# END claude-lock`) |
+| Kill-switch | nftables `table inet claude_lock`, `/etc/claude-lock/killswitch.nft`, `claude-lock-killswitch.service` |
+| Route metric (link lock) | the NetworkManager connection; the old value in `~/.local/state/claude-lock/reroute.json` |
+| Services (user) | `claude-lock` (watchdog), `claude-lock-api` (phone), `claude-lock-bot` (Telegram) |
+| Settings | `~/.config/claude-lock/` (`config.toml`, `telegram.env`, `api/`) |
+| State, history, logs | `~/.local/state/claude-lock/` (`events.jsonl`, `history.jsonl`, `ops/` …) |
 
-`scripts/version.sh X.Y.Z` sets the version of the Linux app and the phone app and copies
-`claudelock/rules.json` (the domains, hosts, IP ranges and countries every part uses) into the
-phone build. Pushing the tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the APK and
-the IPA and publishes the release. `claude-lock update` updates this computer from GitHub.
+`claude-lock off` undoes all of the lock (hosts, kill-switch, route metric, Throne rule and binding,
+proxy env, watchdog) and unfreezes every session.
 
-## Settings
+## 13. Troubleshooting
 
-`~/.config/claude-lock/config.toml`: Throne paths, route profile, proxy port, check URL, the
-domains and hosts to pin, the watchdog interval and failure count, `on_drop`, `freeze_max`,
-`auto_resume`, `resume_in` (`auto`, `gnome-terminal`, `konsole`, `tmux`, `tmux+terminal`),
-`resume_prompt`, `reroute_rest`, `auto_reconnect`, `failover_profiles`, `blocked_countries`,
-`kill_switch`, `block_ranges`, `telegram`, `telegram_listen`, `telegram_forward`, `telegram_proxy`. Missing keys use the defaults,
-so the same install works on another machine after adjusting a few lines.
+- **Status says "Partly locked"**: switch the lock off and on again.
+- **"Kill-switch missing"** (e.g. after a reboot before the unit ran): switch it on again.
+- **Claude is frozen and the route is fine**: *Unfreeze all*, `claude-lock thaw`. The watchdog
+  thaws by itself after 3 good checks.
+- **A session was not reopened**: it was idle (nothing to continue), stopped by you with Esc, or
+  interrupted 3 times in 30 min. *Interrupted → Resume* reopens it by hand.
+- **The phone cannot reach the computer**: same network? *Phone access* on? Outside home, Tailscale
+  on both. Reinstalled Claude Lock? Pair again (the certificate changed).
+- **Watchdog log**: *menu → Watchdog log*, or `journalctl --user -u claude-lock -f`.
+- **Test the watchdog safely**: `claude-lock watch --dry-run` (checks and reports, never acts).
 
-## Tests
+## 14. Update and uninstall
+
+```bash
+claude-lock update            # git pull + ./install.sh (restarts the watchdog only while the proxy is live)
+claude-lock update --check    # is there a newer release?
+```
+
+The phone app checks for updates itself. To remove everything:
+
+```bash
+claude-lock off               # undo the lock
+./install.sh --uninstall      # remove the app (settings stay in ~/.config/claude-lock)
+```
+
+## 15. Development
 
 ```
+claudelock/core.py       every action (Controller), the watchdog, the Snapshot the UIs render
+claudelock/sessions.py   reading, freezing, killing and resuming Claude Code sessions
+claudelock/system.py     OS: sudo, /etc/hosts, network, nftables, processes
+claudelock/throne.py     Throne's database and process
+claudelock/api.py        the phone API
+claudelock/telegram.py   the bot
+claudelock/gui.py, tui.py, cli.py    the three faces
+claudelock/rules.json    domains, hosts, ranges, countries: shared by every part
+mobile/                  the Flutter phone app
+```
+
+A new feature is a method on `Controller` (wrapped in `self._op(...)` if it changes Throne), added
+to `OPS` if the UIs start it in the background, plus a row in `gui.py`, a key in `tui.py` and a
+subcommand in `cli.py`.
+
+**Tests** — every action, a full simulated outage (drop → freeze → kill → back → reopen), the
+phone API (pairing, pinned TLS, tokens) and the bot, against a **copy** of Throne's database with
+all process control, signals, nftables and NetworkManager mocked; nothing real is touched:
+
+```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
+cd mobile && flutter test
 ```
 
-Runs every action (on, off, Wi-Fi/LAN on/off, profile switch, sync), the transcript reader, and a
-full simulated outage (drop → freeze → kill → back → auto-resume, and a short drop that only
-freezes) against a **copy** of Throne's database with fake hosts/settings files and all process
-control, signals, nftables and NetworkManager mocked: nothing real is touched and nothing is
-killed.
+**One version everywhere, one release**:
 
-## Adding features
+```bash
+scripts/version.sh 1.3.0          # Linux app + phone app; copies rules.json into the phone build
+git commit -am "Release 1.3.0" && git tag v1.3.0 && git push --follow-tags
+```
 
-`claudelock/core.py` holds every action (`Controller`), the watchdog and the `Snapshot` the UIs
-render; `claudelock/sessions.py` reads, freezes, kills and resumes Claude Code sessions.
-A new feature is a method on `Controller` (wrapped in `self._op(...)` if it changes things),
-plus a row or button in `gui.py`, a key in `tui.py` and a subcommand in `cli.py`.
+The tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): it checks that the
+versions and rules agree, builds the signed APK and an unsigned IPA, and publishes the release.
+The Android signing key comes from the repository secrets `ANDROID_KEYSTORE_B64` and
+`ANDROID_KEYSTORE_PASSWORD`: keep the same key forever, or phones cannot update.
+
+---
+
+## 16. راهنمای سریع فارسی
+
+**Claude Lock** همهٔ برنامه‌های Claude رو (Claude Code، افزونهٔ VS Code، سایت claude.ai و اپ‌های Claude و
+Claude Duet روی گوشی) روی **یک مسیر پروکسی مشخص** نگه می‌داره و نمی‌ذاره از مسیر دیگه‌ای بیرون برن.
+
+**نصب روی لینوکس:**
+```bash
+git clone https://github.com/alireza-pargol/claude-lock.git && cd claude-lock && ./install.sh
+```
+
+**شروع:** اپ *Claude Lock* رو از منو باز کن، از بخش **Profile** پروفایل Throne رو انتخاب کن و سوییچ
+**Claude lock** رو روشن کن. یک بار رمز sudo رو می‌پرسه. وضعیت باید **Locked & live** بشه.
+
+**وقتی نت قطع می‌شه:** سشن‌های Claude **فریز** می‌شن و هیچ چیزی نمی‌فرستن. وقتی نت برگشت، خودشون از همون‌جا
+ادامه می‌دن. اگه قطعی بیشتر از ۱۰ دقیقه طول بکشه، سشن‌ها بسته می‌شن و بعد از برگشتن نت، اونایی که وسط کار
+بودن خودکار دوباره باز می‌شن و به Claude گفته می‌شه کار رو ادامه بده.
+
+**فقط Wi-Fi / فقط LAN:** Claude فقط از یک کارت شبکه بیرون بره و بقیهٔ سیستم از کارت دیگه.
+
+**گوشی:** فایل `apk` رو از
+[آخرین release](https://github.com/alireza-pargol/claude-lock/releases/latest) روی گوشی نصب کن. بعد توی
+اپ دسکتاپ برو بخش **Phone** و **Pair a phone** رو بزن، و توی گوشی QR رو اسکن کن. تب **This phone** نشون
+می‌ده Claude و Duet روی گوشی از چه کشوری بیرون می‌رن.
+
+**تلگرام:** با @BotFather یه ربات بساز، توی بخش **Telegram** توکنش رو بده، به ربات `/start` بفرست، **Detect**
+و بعد **Save** رو بزن. هشدارها برات میاد و با `/cl` می‌تونی از تلگرام وضعیت رو ببینی و سشن‌ها رو کنترل کنی.
+
+**هیچ کاری پنجره رو قفل نمی‌کنه:** همه‌چیز در پس‌زمینه انجام می‌شه. اگه اشتباهی کلیک کردی، دوباره کلیک کن یا
+**Cancel** رو بزن.
+
+---
+
+MIT License · Throne: [throneproj/Throne](https://github.com/throneproj/Throne)
