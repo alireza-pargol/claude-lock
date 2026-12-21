@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-lock"
+version = "1.0.0"
+description = "Pin Claude to one Throne proxy profile, keep it on Wi-Fi while the LAN carries the rest, and kill sessions when the route drops."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["rich>=13", "textual>=0.80"]
+
+[project.scripts]
+claude-lock = "claudelock.cli:main"
+
+[tool.setuptools]
+packages = ["claudelock"]
+
+[tool.setuptools.package-data]
+claudelock = ["*.tcss"]

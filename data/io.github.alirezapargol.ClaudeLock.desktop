@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Lock
+GenericName=Proxy lock for Claude
+Comment=Pin Claude to one Throne profile, keep it on Wi-Fi, and watch that it stays live
+Exec=@BIN@ gui
+Icon=io.github.alirezapargol.ClaudeLock
+Terminal=false
+Categories=Network;GTK;
+Keywords=claude;proxy;throne;vpn;lock;wifi;
+StartupNotify=true
+StartupWMClass=io.github.alirezapargol.ClaudeLock
+Actions=tui;
+
+[Desktop Action tui]
+Name=Open in terminal
+Exec=x-terminal-emulator -e @BIN@ tui
