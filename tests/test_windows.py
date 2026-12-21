@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -138,7 +139,19 @@ winproc.throne = lambda name="": []                   # never look at, or stop, 
 
 db = TMP / "Thr öne/config/throne.db"
 db.parent.mkdir(parents=True)
-with sqlite3.connect(db) as x:
+
+
+@contextmanager
+def opened():
+    con = sqlite3.connect(db)                          # closed at the end, or the folder cannot be removed
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
+
+
+with opened() as x:
     x.executescript("""
     create table settings (key text primary key, value text not null);
     create table groups (id integer primary key, name text not null default '', route_id integer not null default -1);
@@ -173,7 +186,7 @@ log = lambda m: None  # noqa: E731
 
 
 def q(sql, *a):
-    with sqlite3.connect(db) as con:
+    with opened() as con:
         return con.execute(sql, a).fetchall()
 
 
@@ -242,7 +255,7 @@ def actions():
     ok(not bound() and c.wifi_lock() is None, "released")
 
     print("Throne's route profile changes")
-    with sqlite3.connect(db) as x:
+    with opened() as x:
         x.execute("update settings set value='9' where key='remember_id'")
     ok(c.throne.rule_profile_id() is None and c.throne.route_profile_name() == "Group route", "another group with its own route: the rule is missing there, and that shows")
     ok(c.snapshot().lock_state == "partial", "the lock says it is only partly on")
@@ -254,12 +267,12 @@ def actions():
     ok(not fw and not svc_state["active"], "firewall rule and watchdog gone")
     s = json.loads(settings.read_text(encoding="utf-8"))
     ok(s == {"model": "x", "env": {"FOO": "سلام"}}, "Claude's settings as before")
-    with sqlite3.connect(db) as x:
+    with opened() as x:
         x.execute("update settings set value='5' where key='current_route_id'")
         x.execute("update settings set value='7' where key='remember_id'")
     ok(refused(lambda: c.lock_on(log), "raw"), "a raw route profile ignores rules: refused with the reason")
     ok(running["v"] and not core.MAINTENANCE.exists() and not core.OP_STATE.exists(), "Throne is up again after the refusal")
-    with sqlite3.connect(db) as x:
+    with opened() as x:
         x.execute("update settings set value='3' where key='current_route_id'")
     c.lock_off(log)
 
@@ -565,6 +578,11 @@ def services_and_api():
     c.phone_enable(False)
     ok(not c.cfg.api_enabled, "phone access off")
 
+    print("an action in its own process, as the apps start it")
+    oid = c.start_op("set_option", (), {"freeze_max": 420})
+    ok(wait(lambda: (c.op_result(oid) or {}).get("state") == "done", 20) and c.op_result(oid)["ok"], c.op_result(oid)["msg"])
+    ok(config.load().freeze_max == 420, "it did its work")
+
     print("command line")
     env = dict(os.environ, NO_COLOR="1")
     for args in (["--version"], ["--help"], ["profile"], ["events"], ["sessions"], ["status"], ["history"], ["config"]):
@@ -575,7 +593,177 @@ def services_and_api():
             ok("Germany ۱" in r.stdout.decode("utf-8"), "names in any script print correctly")
 
 
-PARTS = {f.__name__: f for f in (actions, processes, services_and_api)}
+def desktop_app():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QToolButton
+
+    from claudelock import gui_win
+    app = QApplication([])
+    c.set_profile(7, log)
+    ops: list = []
+    core.Controller.start_op = lambda self, name, args=(), kw=None, **k: ops.append((name, tuple(args), dict(kw or {}))) or f"op{len(ops)}"
+    core.Controller.op_result = lambda self, oid: {"state": "done", "ok": True, "msg": "done"}
+    S = sessions.Session
+    system.links = lambda: [WIFI, LAN]
+    demo = core.Snapshot(
+        throne_installed=True, throne_running=True, route_profile="Default", profile=c.throne.profile(7), links=[LAN, WIFI],
+        default_iface="Ethernet", proxy=system.ProxyCheck(True, 120.0, 404), killswitch=False,
+        sessions=[S(11, "s-11", str(work), "", "<b>A & B</b>", "cli", "busy", last_prompt="x < y")],
+        interrupted=[{"id": "i1", "label": "one", "cwd": str(work), "killed": time.time()}, {"id": "i2", "label": "two", "cwd": str(work)}],
+        prompts=[{"id": "claude-x", "key": "k", "label": "x", "question": "Run?", "options": ["1. Yes"]}],
+        telegram={"token": "1…2", "has_token": True, "chats": ["4"], "bot": "b"})
+    core.Controller.snapshot = lambda self: demo
+    w = gui_win.Window()
+    w.show()
+
+    def settle(cond=lambda: True, seconds=5):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        return False
+    ok(settle(lambda: w.snap is not None and w.stab_at), "the window comes up and shows the first status")
+
+    def pressed(name, *args, **kw):
+        got = ops[-1] if ops else None
+        ops.clear()
+        settle()
+        return got == (name, args, kw) or print("got", got)
+
+    def find(root, text, kind=QPushButton):
+        return next(b for b in root.findChildren(kind) if text in (b.text(), b.accessibleName()) and b.isVisibleTo(root))
+
+    def tap(row):
+        for t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            app.sendEvent(row, QMouseEvent(t, QPointF(20, 20), row.mapToGlobal(QPointF(20, 20)), Qt.MouseButton.LeftButton,
+                                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    ok(not ops, "showing a state starts no action")
+    w.sw_lock.sw.click()
+    ok(w.sw_lock.sw.isChecked() and pressed("lock_on"), "Claude lock")
+    demo.rule = demo.hosts = demo.env = demo.watchdog_active = True
+    w.render(demo)
+    w.intent.clear()
+    w.sw_wifi.sw.click()
+    ok(pressed("link_on", "wifi"), "Wi-Fi only")
+    w.intent.clear()
+    w.render(demo)
+    w.sw_lan.sw.click()
+    ok(pressed("link_on", "ethernet"), "LAN only")
+    w.sw_ks.sw.click()
+    ok(pressed("killswitch_on"), "kill-switch")
+    for text, op, args in (("Freeze all", "freeze_sessions", ()), ("Resume all", "resume_all", ()), ("Approve", "answer_prompt", ("claude-x", True)),
+                           ("Deny", "answer_prompt", ("claude-x", False)), ("Send test", "telegram_test", ()), ("Remove", "telegram_forget", ())):
+        w.r_bot.expand(True)
+        find(w, text).click()
+        ok(pressed(op, *args), text)
+    find(w.int_rows[1][0], "Resume").click()
+    ok(pressed("resume_session", "i2"), "Resume one")
+    ex = w.session_rows[0][1]
+    ok(ex.head.title.text() == "<b>A & B</b>" and ex.head.title.textFormat() == Qt.TextFormat.PlainText, "session names are shown as they are")
+    tap(ex.head)
+    ok(ex.open, "a session opens its details")
+    find(ex, "Freeze").click()
+    ok(pressed("freeze_session", 11), "Freeze one")
+    find(ex, "Kill").click()
+    ok(pressed("kill_session", 11), "Kill one")
+    w.session_key = None
+    w.render(demo)
+    ok(w.session_rows[0][1].open, "details stay open when the list is drawn again")
+    w.c_drop.activated.emit(1)
+    ok(pressed("set_option", on_drop="kill"), "action when the route drops")
+    w.set_opt(on_drop="freeze")
+    ops.clear()
+    find(w.row_fmax, "More", QToolButton).click()
+    find(w.row_fmax, "More", QToolButton).click()
+    ok(not ops and settle(lambda: ops, 3) and pressed("set_option", freeze_max=(c.cfg.freeze_max // 60 + 2) * 60), "minutes: several clicks, one save")
+    w.sw_resume.sw.click()
+    ok(pressed("set_option", auto_resume=not c.cfg.auto_resume), "Auto-resume")
+    w.sw_phone.sw.click()
+    ok(pressed("phone_enable", True), "phone access")
+    w.sw_tglisten.sw.click()
+    ok(pressed("telegram_setup", listen=True), "answer /cl commands")
+    w.e_chats.setText("5, 6")
+    find(w, "Save").click()
+    ok(pressed("telegram_setup", None, ["5", "6"], None, None, "", ""), "Telegram save")
+    for a, op in (("Restart Throne", "restart_throne"), ("Sync from Throne", "sync"), ("Check exit IP now", "check_exit_msg")):
+        next(x for x in w.menu.actions() if x.text() == a).trigger()
+        ok(pressed(op), f"menu: {a}")
+    dialogs = []
+    QDialog.exec = lambda self: dialogs.append(self) or 1
+    w.pick_profile()
+    d = dialogs[-1]
+    d.search.setText("finl")
+    left = [r for _n, _g, rows in d.groups for r, _h in rows if r.isVisibleTo(d)]
+    ok([r.title.text() for r in left] == ["Finland"], "profile search")
+    tap(left[0])
+    ok(settle(lambda: ops) and "Finland" in dialogs[-1].findChildren(type(w.wtitle))[0].text() and pressed("set_profile", 8), "a profile is switched only after the question")
+    w.add_failover()
+    d = dialogs[-1]
+    tap(next(r for _n, _g, rows in d.groups for r, _h in rows if r.title.text() == "Sweden"))
+    ok(settle(lambda: ops) and pressed("set_option", failover_profiles=[9]), "backup profile added")
+    w.confirm_kill()
+    ok(pressed("kill_sessions"), "Kill all, after the question")
+    w.about()
+    c.phone_pair = lambda name: {"uri": "claudelock://x", "hosts": ["1.2.3.4"], "port": 8743}
+    core.Controller.phone_pair = lambda self, name: c.phone_pair(name)
+    pd = gui_win.PairDialog(w)
+    pd.show()
+    pd.go.click()
+    ok(settle(lambda: pd.pic.isVisible()) and "1.2.3.4" in pd.hint.text(), "the pairing code appears")
+
+    def no_start(*a, **k):
+        raise core.OpError("busy")
+    core.Controller.start_op = no_start
+    demo.rule = demo.hosts = demo.env = demo.watchdog_active = False
+    w.intent.clear()
+    w.render(demo)
+    w.sw_lock.sw.click()
+    ok(not w.sw_lock.sw.isChecked(), "an action that cannot start puts its switch back")
+    gui_win.restyle(app, w)
+    demo.profile, demo.throne_installed, demo.links, demo.sessions, demo.telegram = None, False, [], [], {}
+    demo.proxy = system.ProxyCheck(False, None, 0, "timed out")
+    w.show_poll(demo)
+    ok(settle() and not w.sw_lock.sw.isEnabled(), "without Throne it says so and stays usable")
+    w.close()
+
+
+def terminal_app():
+    import asyncio
+
+    from claudelock import tui
+    c.set_profile(7, log)
+    system.links = lambda: [WIFI, LAN]
+    ops: list = []
+    real_start = core.Controller.start_op
+    core.Controller.start_op = lambda self, name, args=(), kw=None, **k: ops.append((name, tuple(args))) or "op1"
+    core.Controller.op_result = lambda self, oid: {"state": "done", "ok": True, "msg": "done"}
+
+    async def go():
+        app = tui.ClaudeLockTUI()
+        async with app.run_test(size=(120, 50)) as pilot:
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if app.snap:
+                    break
+            ok(app.snap is not None, "the terminal app comes up")
+            ok(app._sudo_ready(), "it never asks for a sudo password here")
+            await pilot.press("l")
+            await pilot.pause(0.2)
+            ok(ops and ops[-1][0] == "lock_on", "its keys start the same actions")
+            app.save_screenshot(str(TMP / "tui.svg"))
+    asyncio.run(go())
+    text = (TMP / "tui.svg").read_text(encoding="utf-8").replace("&#160;", " ")
+    ok("Firewall" in text and "nftables" not in text and "/etc/hosts" not in text, "it speaks Windows")
+    if os.environ.get("CLAUDE_LOCK_TUI_SHOT"):
+        shutil.copy(TMP / "tui.svg", os.environ["CLAUDE_LOCK_TUI_SHOT"])
+    core.Controller.start_op = real_start
+
+
+PARTS = {f.__name__: f for f in (actions, processes, services_and_api, desktop_app, terminal_app)}
 if len(sys.argv) < 2:                                  # all parts, side by side, each in its own process and folder
     shutil.rmtree(TMP, ignore_errors=True)
     ps = [subprocess.Popen([PY, "-u", __file__, name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in PARTS]

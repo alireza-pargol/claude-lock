@@ -24,7 +24,8 @@ __all__ = [
     "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "svc",
     "svc_active", "svc_enabled", "svc_register", "links", "iface_up", "vpn_ips", "phone_port", "no_conns_note", "default_iface",
     "sockets_to", "link_up", "nm_connection", "nm_metrics", "nm_set_metric", "direct_sockets", "killswitch_apply",
-    "killswitch_remove", "killswitch_active", "make_cert", "find_throne", "throne_proxy", "child_env", "python"]
+    "killswitch_remove", "killswitch_active", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
+    "powershell"]
 
 NO_WINDOW = 0x08000000
 SYS32 = winadmin.SYS32
@@ -86,6 +87,12 @@ def child_env() -> dict:
     make Claude think it runs inside another Claude."""
     drop = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_CHILD_SESSION")
     return {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_LOCK_") and k.upper() not in drop}
+
+
+def powershell(script: str) -> list[str]:
+    import base64
+    return [str(SYS32 / r"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+            "Bypass", "-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode()]
 
 
 def spawn(cmd: list[str], log, new_session: bool = True) -> None:
@@ -256,11 +263,9 @@ if (-not (Test-Path "HKCU:\Software\Classes\AppUserModelId\$id")) {
 
 def notify(title: str, body: str, urgent: bool = True) -> None:
     """A Windows notification. Never waited for: the watchdog freezes first, whatever this does."""
-    import base64
     env = dict(os.environ, CL_TITLE=title, CL_BODY=body, CL_URGENT="1" if urgent else "0", CL_AUMID=AUMID)
     try:
-        subprocess.Popen([str(SYS32 / r"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile", "-NonInteractive",
-                          "-EncodedCommand", base64.b64encode(_TOAST.encode("utf-16-le")).decode()], env=env,
+        subprocess.Popen(system.powershell(_TOAST), env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=NO_WINDOW)
     except OSError:

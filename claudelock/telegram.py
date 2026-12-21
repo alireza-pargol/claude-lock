@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import files
+from . import files, system
 from .config import CONFIG_DIR, STATE_DIR, Config
 from .system import OpError
 
@@ -174,8 +174,11 @@ def _forward(cfg: Config, u: dict, msg: dict, allowed: bool) -> None:
     env = dict(os.environ, TG_UPDATE=json.dumps(u, ensure_ascii=False), TG_TEXT=msg.get("text", ""),
                TG_CHAT=str((msg.get("chat") or {}).get("id", "")), TG_ALLOWED="1" if allowed else "0")
     try:
-        subprocess.Popen(cfg.telegram_forward, shell=True, env=env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        cmd, shell = cfg.telegram_forward, True
+        if system.WINDOWS:      # not cmd.exe: it pastes %TG_TEXT% into the command, so a stranger's message could run
+            cmd, shell = system.powershell(cmd), False                       # $env:TG_TEXT stays plain text
+        subprocess.Popen(cmd, shell=shell, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         pass
 
