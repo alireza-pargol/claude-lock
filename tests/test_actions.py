@@ -15,7 +15,7 @@ os.environ["XDG_CONFIG_HOME"] = str(TMP / "config")
 os.environ["XDG_CACHE_HOME"] = str(TMP / "cache")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from claudelock import config, core, system, throne  # noqa: E402
+from claudelock import config, core, sessions, system, throne  # noqa: E402
 
 src = Path(sys.argv[1] if len(sys.argv) > 1 else Path.home() / ".config/Throne/config/throne.db")
 db = TMP / "throne.db"
@@ -29,6 +29,24 @@ settings.write_text(json.dumps({"model": "x", "env": {"FOO": "1"}}))
 calls = []
 system.HOSTS = hosts
 system.kill_claude = lambda: (_ for _ in ()).throw(AssertionError("kill_claude must not run in tests"))
+# never touch a real process: no Claude PIDs exist as far as the code can tell, signals are recorded
+system.claude_pids = lambda: list(fake_pids)
+fake_pids: list = []
+sessions.os = type("FakeOS", (), {"kill": staticmethod(lambda pid, sig: calls.append(("signal", pid, sig))),
+                                  "__getattr__": lambda self, k: getattr(os, k)})()
+sessions.os = __import__("types").SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if not k.startswith("__")})
+sessions.os.kill = lambda pid, sig: calls.append(("signal", pid, sig))
+sessions.time = __import__("types").SimpleNamespace(time=__import__("time").time, sleep=lambda s: None)
+system.killswitch_apply = lambda ranges, interactive=True: calls.append(("nft", "apply")) or True
+system.killswitch_remove = lambda: calls.append(("nft", "remove"))
+system.killswitch_active = lambda ranges: None
+nm = {"metric": ("-1", "-1")}
+system.nm_connection = lambda iface: f"conn-{iface}"
+system.nm_metrics = lambda conn: nm["metric"]
+system.nm_set_metric = lambda conn, iface, v4, v6: (calls.append(("metric", conn, v4)), nm.update(metric=(v4, v6)))
+launched = []
+sessions.subprocess = __import__("types").SimpleNamespace(Popen=lambda cmd, **k: launched.append(cmd))
+system.notify = lambda *a, **k: None
 system.sudo = lambda cmd, input=None, timeout=120: (calls.append(("sudo", cmd)),
                                                     system.run(cmd, 10, input))[1]
 svc_state = {"active": False}
@@ -53,6 +71,7 @@ throne.Throne.running = staticmethod(lambda: running["v"])
 throne.Throne.stop = lambda self: (calls.append(("throne", "stop")), running.update(v=False))
 throne.Throne.start = lambda self: (calls.append(("throne", "start")), running.update(v=True))
 core.Controller._install_service = lambda self: calls.append(("install-service",))
+core.BOT_SERVICE_FILE = TMP / "claude-lock-bot.service"
 
 cfg = config.Config(throne_db=str(db), claude_settings=str(settings))
 c = core.Controller(cfg)
@@ -134,6 +153,26 @@ print("watchdog holds fire during an action")
 ok(not core.MAINTENANCE.exists(), "maintenance flag cleared after actions")
 ok(not core.OP_STATE.exists(), "op state cleared after actions")
 
+print("LAN only: Claude on the cable, the rest moves to Wi-Fi")
+eth = system.ethernet_iface()
+if eth:
+    real_default = system.default_iface
+    system.default_iface = lambda: eth
+    system.links = (lambda orig: lambda: [system.Link(l.iface, l.kind, True, l.ip or "10.0.0.2", l.name)
+                                         for l in orig()])(system.links)
+    c.lan_on(log)
+    ll = c.link_lock()
+    ok(ll == {"iface": eth, "kind": "ethernet"}, f"lan: link lock is {ll}")
+    ok(bound() == {xray.id: eth}, "lan: profile bound to the LAN card")
+    ok(("metric", f"conn-{eth}", "900") in calls, "lan: LAN metric raised so the rest uses Wi-Fi")
+    s = c.snapshot()
+    ok(s.link_kind == "ethernet" and s.link_name == "LAN", "lan: snapshot says LAN")
+    c.wifi_on(log)
+    ok(c.link_lock()["kind"] == "wifi" and nm["metric"] == ("-1", "-1"), "wifi after lan: old metric restored first")
+    system.default_iface = real_default
+else:
+    print("  (no LAN card here: skipped)")
+
 print("wifi off, lock off")
 c.wifi_off(log)
 ok(not bound() and c.wifi_lock() is None, "wifi off: bindings cleared")
@@ -141,6 +180,207 @@ c.lock_off(log)
 ok(rule() is None and not system.hosts_blocked() and not svc_state["active"], "off: all undone")
 ok(hosts.read_text() == "127.0.0.1 localhost\n", "off: hosts file exactly restored")
 ok(all(r[0] != "kill" for r in calls), "never killed anything")
+ok(not core.REROUTE.exists(), "off: no route metric left changed")
+
+print("transcripts: is a session in the middle of a task?")
+proj = TMP / "claude" / "projects" / "-work"
+proj.mkdir(parents=True)
+sessions.PROJECTS_DIR = TMP / "claude" / "projects"
+sessions.SESSIONS_DIR = TMP / "claude" / "sessions"
+sessions.SESSIONS_DIR.mkdir(parents=True)
+
+
+def transcript(name, *entries):
+    p = proj / f"{name}.jsonl"
+    p.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+    return p
+
+
+U = lambda text: {"type": "user", "message": {"role": "user", "content": text}}  # noqa: E731
+A = lambda stop, mid="m1": {"type": "assistant", "message": {"id": mid, "model": "claude-x", "stop_reason": stop,  # noqa: E731
+                                                            "usage": {"input_tokens": 10, "output_tokens": 5}, "content": []}}
+TR = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+ok(sessions.transcript_info(transcript("a", U("fix it"), A("end_turn")))["mid_task"] is False, "finished answer: not mid-task")
+ok(sessions.transcript_info(transcript("b", U("fix it"), A("tool_use")))["mid_task"] is True, "pending tool call: mid-task")
+ok(sessions.transcript_info(transcript("c", U("fix it"), A("tool_use"), TR))["mid_task"] is True, "tool result, no answer: mid-task")
+ok(sessions.transcript_info(transcript("d", U("fix it")))["mid_task"] is True, "prompt with no answer: mid-task")
+ok(sessions.transcript_info(transcript("e", U("x"), A("tool_use"), U("[Request interrupted by user]")))["mid_task"] is False,
+   "stopped by the user: not ours to resume")
+inf = sessions.transcript_info(transcript("f", {"type": "ai-title", "aiTitle": "Refactor"}, U("fix it"), A("end_turn", "m1"),
+                                          A("end_turn", "m1"), A("end_turn", "m2")))
+ok(inf["title"] == "Refactor" and inf["last_prompt"] == "fix it" and inf["tokens_out"] == 10, "title, last prompt, tokens (deduped)")
+
+print("orphans: a session that died while busy")
+(sessions.SESSIONS_DIR / "999999.json").write_text(json.dumps(
+    {"pid": 999999, "sessionId": "b", "cwd": "/work", "status": "busy", "updatedAt": __import__("time").time() * 1000}))
+ok([o.id for o in sessions.orphans()] == ["b"], "orphan found from its stale session file")
+
+print("watchdog: drop → freeze → too long → kill → back → auto-resume")
+work = TMP / "work"
+work.mkdir()
+fake_pids[:] = [4242]
+(sessions.SESSIONS_DIR / "4242.json").write_text(json.dumps(
+    {"pid": 4242, "sessionId": "c", "cwd": str(work), "status": "busy", "entrypoint": "cli", "name": "w"}))
+sessions.PROJECTS_DIR = TMP / "claude" / "projects"
+(sessions.PROJECTS_DIR / str(work).replace("/", "-")).mkdir(parents=True, exist_ok=True)
+shutil.copy(proj / "c.jsonl", sessions.PROJECTS_DIR / str(work).replace("/", "-") / "c.jsonl")
+sessions._proc_state = lambda pid: "T" if any(x[0] == "signal" and x[1] == pid and x[2] == 19 for x in calls[-3:]) else "S"
+sessions.claude_bin = lambda: "/usr/bin/claude"
+sessions._scope = lambda cmd: cmd
+system.run = (lambda orig: lambda cmd, *a, **k: (launched.append(cmd), subprocess_ok(cmd))[1]
+              if cmd and cmd[0] in ("tmux", "systemd-run") else orig(cmd, *a, **k))(system.run)
+
+
+def subprocess_ok(cmd):
+    import subprocess
+    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+import signal  # noqa: E402
+clock = {"t": 1_000_000.0}
+core.time = __import__("types").SimpleNamespace(time=lambda: clock["t"], sleep=lambda s: clock.update(t=clock["t"] + s))
+script = [False, False, False, False] + [False] * 3 + [True, True, True, True]
+state = {"i": 0}
+
+
+def scripted(*a, **k):
+    i = state["i"]
+    state["i"] += 1
+    if i >= len(script):
+        raise KeyboardInterrupt
+    if i >= 7:
+        fake_pids[:] = []                      # killed: no process left
+    return system.ProxyCheck(script[i], 100.0 if script[i] else None, error="" if script[i] else "timed out")
+
+
+system.proxy_check = scripted
+system.exit_check = lambda *a: system.Exit(True, "1.2.3.4", "DE", "FRA")
+c.cfg.fails_to_kill, c.cfg.freeze_max, c.cfg.ok_to_recover, c.cfg.interval = 2, 10, 3, 4
+c.cfg.resume_in, c.cfg.kill_switch = "tmux", False
+c.throne.rule_profile_id = lambda: xray.id
+try:
+    c.watch()
+except KeyboardInterrupt:
+    pass
+sigs = [x for x in calls if x[0] == "signal"]
+ok(("signal", 4242, signal.SIGSTOP) in sigs, "froze the busy session when the route dropped")
+ok(("signal", 4242, signal.SIGTERM) in sigs, "killed it once it stayed frozen past freeze_max")
+ok(any("--resume c " in " ".join(cmd) for cmd in launched), "resumed it in tmux with --resume when the route came back")
+ok(any(c.cfg.resume_prompt in " ".join(cmd) for cmd in launched), "and told Claude to continue")
+ok(not sessions.interrupted(), "interrupted list emptied after resuming")
+hb = json.loads(core.WATCHDOG_STATE.read_text())
+ok(hb["down"] is False and hb["mode"] == "freeze", "heartbeat: back up")
+evk = [e["kind"] for e in core.events(30)]
+ok({"down", "freeze", "kill", "up", "resume"} <= set(evk), f"events recorded: {sorted(set(evk))}")
+ok(json.loads(core.EXIT_STATE.read_text())["country"] == "DE", "exit check stored")
+
+print("watchdog: short drop → freeze → back → the same process simply continues")
+calls[:] = [x for x in calls if x[0] != "signal"]
+launched.clear()
+fake_pids[:] = [5151]
+script[:] = [False, False, False, True, True, True]
+state["i"] = 0
+c.cfg.freeze_max = 600
+real_scripted = system.proxy_check
+
+
+def short(*a, **k):
+    i = state["i"]
+    state["i"] += 1
+    if i >= len(script):
+        raise KeyboardInterrupt
+    return system.ProxyCheck(script[i], 90.0 if script[i] else None, error="" if script[i] else "timed out")
+
+
+system.proxy_check = short
+try:
+    c.watch()
+except KeyboardInterrupt:
+    pass
+sigs = [x for x in calls if x[0] == "signal"]
+ok(("signal", 5151, signal.SIGSTOP) in sigs and ("signal", 5151, signal.SIGCONT) in sigs, "frozen, then thawed")
+ok(("signal", 5151, signal.SIGTERM) not in sigs and not launched, "never killed, nothing reopened")
+ok(not sessions.FROZEN.exists(), "frozen list cleared")
+
+print("resume loop guard")
+for _ in range(3):
+    sessions._note_resume("zz")
+sessions.remember([sessions.Session(pid=1, id="zz", cwd=str(work), status="busy")], "route down", auto=True)
+c.resume_all(only_auto=True)
+ok(not any("--resume zz" in " ".join(cmd) for cmd in launched), "a session resumed 3 times in 30 min is not resumed again")
+
+print("telegram: your own bot")
+from claudelock import telegram  # noqa: E402
+telegram.DEFAULT_ENV = TMP / "config" / "claude-lock" / "telegram.env"
+sent, api_calls = [], []
+updates = [
+    {"update_id": 5, "message": {"chat": {"id": 111, "first_name": "Me"}, "text": "/cl sessions"}},
+    {"update_id": 6, "message": {"chat": {"id": 999, "first_name": "Stranger"}, "text": "/cl kill"}},
+    {"update_id": 7, "message": {"chat": {"id": 111}, "text": "hello bot"}},
+]
+
+
+def fake_api(token, method, params=None, timeout=15, proxy=""):
+    api_calls.append((method, params))
+    if token != "123456:AAgoodtokenvalue":
+        raise telegram.TgError(telegram._why(401, "Unauthorized"), 401)
+    if method == "getMe":
+        return {"username": "my_lock_bot"}
+    if method == "getUpdates":
+        if params.get("offset") is None:
+            return updates                 # detect: a peek, no offset
+        if params["offset"] > 7:
+            raise KeyboardInterrupt        # end the listener loop in the test
+        return updates
+    if method == "sendMessage":
+        sent.append((params["chat_id"], params["text"]))
+    return True
+
+
+telegram.api = fake_api
+try:
+    c.telegram_setup("123:bad", ["111"], True)
+    ok(False, "a wrong token is refused")
+except core.OpError as e:
+    ok("token is wrong" in str(e), "a wrong token is refused with a clear message")
+ok([f["id"] for f in c.telegram_detect("123456:AAgoodtokenvalue")] == ["111", "999"], "detect lists the chats that wrote to the bot")
+ok(all(m != "getUpdates" or (p or {}).get("offset") is None for m, p in api_calls), "detect only peeks (no offset)")
+c.telegram_setup("123456:AAgoodtokenvalue", ["111"], alerts=True, listen=True, forward="echo hi")
+tok, chats = telegram.creds(c.cfg)
+ok(tok == "123456:AAgoodtokenvalue" and chats == ["111"], "token and chats saved")
+ok(oct(telegram.DEFAULT_ENV.stat().st_mode & 0o777) == "0o600", "the token file is private (0600)")
+ok("123456:AAgoodtokenvalue" not in config.CONFIG_FILE.read_text(), "the token is not in config.toml")
+ok(("svc", ("enable", telegram.SERVICE)) in calls, "listener service enabled")
+ok(any(m == "setMyCommands" for m, _ in api_calls), "the /cl command is registered in the bot menu")
+st = c.telegram_status()
+ok(st["token"].startswith("123456") and "good" not in st["token"] and st["alerts"] and st["listen"], f"status masks the token ({st['token']})")
+c.telegram_test()
+ok(sent and sent[-1][0] == "111", "test message goes to the chat")
+
+forwarded = []
+telegram.subprocess = __import__("types").SimpleNamespace(
+    Popen=lambda cmd, **k: forwarded.append((cmd, k["env"]["TG_TEXT"], k["env"]["TG_ALLOWED"])), DEVNULL=-3)
+answered = []
+sent.clear()
+try:
+    telegram.listen(c.cfg, lambda words: (answered.append(words), "ANSWER")[1])
+except KeyboardInterrupt:
+    pass
+ok(answered == [["sessions"]], "/cl sessions from your chat is answered")
+ok(sent == [("111", "ANSWER")], "the answer goes back only to your chat; the stranger gets nothing")
+ok(("echo hi", "hello bot", "1") in forwarded and ("echo hi", "/cl kill", "0") in forwarded,
+   "other messages (and strangers) go to your own command, flagged")
+ok(telegram.OFFSET.read_text() == "7", "offset remembered")
+
+telegram.api = lambda *a, **k: (_ for _ in ()).throw(telegram.TgError(telegram._why(409, "Conflict"), 409))
+try:
+    telegram.send(c.cfg, "x")
+except core.OpError as e:
+    ok("Another program" in str(e), "a 409 conflict explains that another program reads the bot")
+txt = c.answer(["help"])
+ok("/cl sessions" in txt, "help text lists the commands")
+c.telegram_forget()
+ok(not telegram.DEFAULT_ENV.exists() and not c.cfg.telegram, "remove: token deleted, alerts off")
 
 print(f"\nall good ({sum(1 for r in calls if r == ('throne', 'stop'))} mocked Throne restarts)")
 shutil.rmtree(TMP)

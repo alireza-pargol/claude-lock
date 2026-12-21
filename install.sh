@@ -73,7 +73,7 @@ if ! "$VENV/bin/python" -c 'import gi; gi.require_version("Adw", "1"); from gi.r
 fi
 
 # Point an existing watchdog at the new code. Restart it only while the proxy is live:
-# a restart against a dead proxy would kill every Claude session within seconds.
+# a restart against a dead proxy would freeze every Claude session within seconds.
 if [ -f "$UNIT" ]; then
   if [ "$("$VENV/bin/claude-lock" install-service)" = changed ] || ! grep -q "$VENV" "$UNIT"; then
     say "watchdog unit now runs the app"

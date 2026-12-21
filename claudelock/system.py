@@ -347,3 +347,166 @@ def sockets_to(ips: set[str]) -> dict[str, int]:
             dev = loc.split("%", 1)[1].rsplit(":", 1)[0]
         counts[dev] = counts.get(dev, 0) + 1
     return counts
+
+
+def ethernet_iface() -> str | None:
+    for ln in links():
+        if ln.kind == "ethernet":
+            return ln.iface
+    return None
+
+
+def link_up(iface: str) -> bool:
+    """Bring a NetworkManager device back (auto-reconnect of the locked link)."""
+    return run(["nmcli", "device", "connect", iface], 40).returncode == 0
+
+
+# ---------- default route for "the rest" ----------
+def nm_connection(iface: str) -> str:
+    return out(["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", iface])
+
+
+def nm_metrics(conn: str) -> tuple[str, str]:
+    o = out(["nmcli", "-g", "ipv4.route-metric,ipv6.route-metric", "connection", "show", conn]).splitlines()
+    return (o[0] if o else "-1"), (o[1] if len(o) > 1 else "-1")
+
+
+def nm_set_metric(conn: str, iface: str, v4: str, v6: str) -> None:
+    """Change a connection's route metric and apply it without dropping the link."""
+    cmd = ["nmcli", "connection", "modify", conn, "ipv4.route-metric", v4, "ipv6.route-metric", v6]
+    if run(cmd, 20).returncode != 0:
+        sudo_ok(cmd, "Changing the route metric")
+    if run(["nmcli", "device", "reapply", iface], 20).returncode != 0:
+        sudo_ok(["nmcli", "device", "reapply", iface], "Applying the route metric")
+
+
+# ---------- direct-to-Anthropic traffic ----------
+def _in_ranges(ip: str, ranges: list[str]) -> bool:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for r in ranges:
+        try:
+            if a in ipaddress.ip_network(r, strict=False):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def direct_sockets(ranges: list[str]) -> int:
+    """Open sockets straight to Anthropic's API ranges, i.e. not through the local proxy."""
+    n = 0
+    for line in out(["ss", "-tnH", "state", "established"]).splitlines():
+        cols = line.split()
+        if len(cols) >= 4 and _in_ranges(cols[-1].rsplit(":", 1)[0].strip("[]"), ranges):
+            n += 1
+    return n
+
+
+# ---------- nftables kill-switch ----------
+NFT_TABLE = "claude_lock"
+
+
+def _probe_ip(ranges: list[str]) -> str | None:
+    import ipaddress
+    for r in ranges:
+        try:
+            n = ipaddress.ip_network(r, strict=False)
+        except ValueError:
+            continue
+        if n.version == 4:
+            return str(n.network_address + 10)
+    return None
+
+
+NFT_FILE = "/etc/claude-lock/killswitch.nft"
+NFT_UNIT = "/etc/systemd/system/claude-lock-killswitch.service"
+
+
+def killswitch_rules(ranges: list[str]) -> str:
+    v4 = [r for r in ranges if ":" not in r]
+    v6 = [r for r in ranges if ":" in r]
+    rules = [f"table inet {NFT_TABLE} {{}}", f"delete table inet {NFT_TABLE}", f"table inet {NFT_TABLE} {{",
+             "  chain out {", "    type filter hook output priority -310; policy accept;"]  # before any NAT/redirect (TUN)
+    if v4:
+        rules.append(f"    ip daddr {{ {', '.join(v4)} }} meta l4proto tcp counter reject with tcp reset")
+        rules.append(f"    ip daddr {{ {', '.join(v4)} }} counter reject")
+    if v6:
+        rules.append(f"    ip6 daddr {{ {', '.join(v6)} }} meta l4proto tcp counter reject with tcp reset")
+        rules.append(f"    ip6 daddr {{ {', '.join(v6)} }} counter reject")
+    rules += ["  }", "}"]
+    return "\n".join(rules) + "\n"
+
+
+def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
+    """Load the nftables table now and install a root unit that loads it again at every boot."""
+    unit = ("[Unit]\nDescription=Claude Lock kill-switch: reject direct packets to Anthropic\n"
+            "Before=network-pre.target\nWants=network-pre.target\n\n[Service]\nType=oneshot\n"
+            f"RemainAfterExit=yes\nExecStart=/usr/sbin/nft -f {NFT_FILE}\n"
+            f"ExecStop=-/usr/sbin/nft delete table inet {NFT_TABLE}\n\n[Install]\nWantedBy=multi-user.target\n")
+    script = (f"set -e; mkdir -p {os.path.dirname(NFT_FILE)}; cat > {NFT_FILE}; nft -f {NFT_FILE}; "
+              f"printf '%s' {shlex_quote(unit)} > {NFT_UNIT}; systemctl daemon-reload; "
+              f"systemctl enable -q {os.path.basename(NFT_UNIT)}")
+    cmd = ["sh", "-c", script]
+    if not interactive:
+        return run(["sudo", "-n", *cmd], 30, killswitch_rules(ranges)).returncode == 0
+    sudo_ok(cmd, "Adding the nftables kill-switch", killswitch_rules(ranges))
+    return True
+
+
+def killswitch_remove() -> None:
+    script = (f"systemctl disable -q {os.path.basename(NFT_UNIT)} 2>/dev/null; rm -f {NFT_UNIT} {NFT_FILE}; "
+              f"systemctl daemon-reload; nft delete table inet {NFT_TABLE} 2>/dev/null; true")
+    if not os.path.exists(NFT_UNIT) and killswitch_active(["160.79.104.0/23"]) is not True:
+        return
+    sudo_ok(["sh", "-c", script], "Removing the nftables kill-switch")
+
+
+def shlex_quote(s: str) -> str:
+    import shlex
+    return shlex.quote(s)
+
+
+def killswitch_active(ranges: list[str]) -> bool | None:
+    """Live proof without root: a direct connection to Anthropic's API is refused at once.
+    None when it cannot be told (no network at all)."""
+    import errno
+    ip = _probe_ip(ranges)
+    if not ip:
+        return None
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(1.5)
+    try:
+        s.connect((ip, 443))
+        return False
+    except ConnectionRefusedError:
+        return True
+    except OSError as e:
+        if e.errno in (errno.EHOSTUNREACH, errno.EACCES, errno.EPERM):
+            return True
+        return None
+    finally:
+        s.close()
+
+
+# ---------- exit check ----------
+@dataclass
+class Exit:
+    ok: bool
+    ip: str = ""
+    country: str = ""
+    colo: str = ""
+    error: str = ""
+    at: float = field(default_factory=time.time)
+
+
+def exit_check(proxy: str, url: str) -> Exit:
+    """Cloudflare's trace, fetched exactly the way Claude goes out: the IP and country Claude sees."""
+    r = run(["curl", "-s", "--noproxy", "", "--max-time", "8", "-x", proxy, url], 12)
+    kv = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
+    if not kv.get("ip"):
+        return Exit(False, error=r.stderr.strip() or f"curl exit {r.returncode}")
+    return Exit(True, kv["ip"], kv.get("loc", ""), kv.get("colo", ""))

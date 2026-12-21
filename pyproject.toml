@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claude-lock"
-version = "1.0.0"
-description = "Pin Claude to one Throne proxy profile, keep it on Wi-Fi while the LAN carries the rest, and kill sessions when the route drops."
+version = "1.1.0"
+description = "Pin Claude to one Throne proxy profile and one link (Wi-Fi or LAN), freeze sessions when the route drops and resume them when it is back."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

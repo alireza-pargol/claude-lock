@@ -24,8 +24,13 @@ POLL = 3
 COLORS = {"ok": "#2ec27e", "bad": "#e01b24", "warn": "#e5a50a", "off": "#77767b", "busy": "#3584e4"}
 ICONS = {"ok": "●", "bad": "●", "warn": "◐", "off": "○", "busy": "◌"}
 EV_ICON = {"down": ("✖", "bad"), "kill": ("☠", "bad"), "up": ("✔", "ok"), "lock": ("🔒", "ok"),
-           "unlock": ("🔓", "off"), "wifi": ("📶", "busy"), "profile": ("⇄", "busy"),
-           "sync": ("⟳", "busy"), "throne": ("↻", "busy")}
+           "unlock": ("🔓", "off"), "wifi": ("📶", "busy"), "link": ("📶", "busy"), "profile": ("⇄", "busy"),
+           "sync": ("⟳", "busy"), "throne": ("↻", "busy"), "freeze": ("❄", "busy"), "resume": ("▶", "ok"),
+           "failover": ("⇄", "warn"), "exit": ("🌍", "warn"), "leak": ("⚠", "bad")}
+
+
+def tok(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
 
 
 def ago(t: float) -> str:
@@ -151,6 +156,123 @@ class ProfilePicker(ModalScreen[int | None]):
         self.dismiss(None)
 
 
+class SessionPicker(ModalScreen[str | None]):
+    """Pick one entry: ids are "resume:<sid>", "kill:<pid>" or "all"."""
+
+    def __init__(self, title: str, items: list[tuple[str, Text]]):
+        super().__init__()
+        self.t, self.items = title, items
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="picker"):
+            yield Label(self.t, id="dlg-title")
+            yield OptionList(*[Option(t, id=i) for i, t in self.items], id="plist")
+            yield Label("[dim]↑↓ move · Enter pick · Esc cancel[/]", id="dlg-hint")
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).focus()
+
+    @on(OptionList.OptionSelected)
+    def selected(self, e: OptionList.OptionSelected) -> None:
+        self.dismiss(e.option.id)
+
+    def key_escape(self) -> None:
+        self.dismiss(None)
+
+
+class TelegramSetup(ModalScreen[bool]):
+    """Your own bot: token, chat IDs, alerts, /cl commands, forwarding."""
+
+    def __init__(self, ctl: Controller):
+        super().__init__()
+        self.ctl = ctl
+        self.st = ctl.telegram_status()
+
+    def compose(self) -> ComposeResult:
+        t = self.st
+        with VerticalScroll(id="tgdlg"):
+            yield Label("Telegram bot", id="dlg-title")
+            yield Label("[dim]Make a bot with @BotFather, paste its token, send /start to it, then Detect.\n"
+                        "The bot stays yours: other messages can go to your own command.[/]")
+            yield Label(f"Token [dim]{'(saved: ' + t['token'] + ', leave empty to keep)' if t['token'] else ''}[/]")
+            yield Input(placeholder="123456:ABC-DEF…", password=True, id="tg-token")
+            yield Label("Chat IDs [dim](comma separated)[/]")
+            yield Input(", ".join(t["chats"]), placeholder="e.g. 123456789", id="tg-chats")
+            yield Label("Proxy for Telegram [dim](optional)[/]")
+            yield Input(t["proxy"], placeholder="http://127.0.0.1:2080", id="tg-proxy")
+            yield Label("Command for other messages [dim](optional; env TG_TEXT, TG_CHAT, TG_UPDATE)[/]")
+            yield Input(t["forward"], placeholder="~/bin/my-bot-handler", id="tg-forward")
+            with Horizontal(classes="switchrow"):
+                yield Switch(t["alerts"], id="tg-alerts")
+                yield Static("[b]Alerts[/]\n[dim]drops, freezes, resumes, failovers[/]", classes="sw-text")
+            with Horizontal(classes="switchrow"):
+                yield Switch(t["listen"], id="tg-listen")
+                yield Static("[b]Answer /cl commands[/]\n[dim]off if another program reads this bot[/]",
+                             classes="sw-text")
+            yield Static("", id="tg-msg")
+            with Horizontal(id="dlg-buttons"):
+                if t["has_token"]:
+                    yield Button("Remove", id="tg-forget", variant="error")
+                yield Button("Check", id="tg-check")
+                yield Button("Detect", id="tg-detect")
+                yield Button("Test", id="tg-test")
+                yield Button("Cancel", id="no")
+                yield Button("Save", id="yes", variant="primary")
+
+    def msg(self, text: str) -> None:
+        self.query_one("#tg-msg", Static).update(text)
+
+    def _chats(self) -> list[str]:
+        return [c.strip() for c in self.query_one("#tg-chats", Input).value.replace(" ", ",").split(",") if c.strip()]
+
+    @on(Button.Pressed)
+    def pressed(self, e: Button.Pressed) -> None:
+        bid = e.button.id
+        if bid == "no":
+            self.dismiss(False)
+        elif bid in ("tg-check", "tg-detect", "tg-test", "tg-forget", "yes"):
+            self.msg("[dim]…[/]")
+            self.run_btn(bid)
+
+    @work(thread=True)
+    def run_btn(self, bid: str) -> None:
+        tok = self.query_one("#tg-token", Input).value.strip()
+        try:
+            if bid == "tg-check":
+                if not tok:
+                    raise OpError("Paste the token first")
+                out = f"[green]✓ token works: @{self.ctl.telegram_check(tok)}[/]. Send /start to it, then Detect."
+            elif bid == "tg-detect":
+                found = self.ctl.telegram_detect(tok or None)
+                if not found:
+                    out = "[yellow]Nobody wrote to the bot yet: send it /start, then Detect again.[/]"
+                else:
+                    have = self._chats()
+                    ids = have + [f["id"] for f in found if f["id"] not in have]
+                    self.app.call_from_thread(setattr, self.query_one("#tg-chats", Input), "value", ", ".join(ids))
+                    out = "[green]Found:[/] " + ", ".join(f"{f['name'] or ''} {f['id']}" for f in found) + ". Save next."
+            elif bid == "tg-test":
+                out = f"[green]✓ {self.ctl.telegram_test()}[/]"
+            elif bid == "tg-forget":
+                self.ctl.telegram_forget()
+                self.app.call_from_thread(self.dismiss, True)
+                return
+            else:
+                r = self.ctl.telegram_setup(tok or None, self._chats(), self.query_one("#tg-alerts", Switch).value,
+                                            self.query_one("#tg-listen", Switch).value,
+                                            self.query_one("#tg-forward", Input).value,
+                                            self.query_one("#tg-proxy", Input).value)
+                self.app.call_from_thread(self.app.notify, r, title="Telegram")
+                self.app.call_from_thread(self.dismiss, True)
+                return
+        except OpError as e:
+            out = f"[red]✗ {e}[/]"
+        self.app.call_from_thread(self.msg, out)
+
+    def key_escape(self) -> None:
+        self.dismiss(False)
+
+
 class ClaudeLockTUI(App):
     TITLE = "Claude Lock"
     CSS = """
@@ -172,9 +294,13 @@ class ClaudeLockTUI(App):
     .switchrow .sw-text { padding: 0 1; width: 1fr; height: 3; content-align: left middle; }
     #profile { padding: 0 1; height: auto; }
     #activity { margin: 0 1 1 1; height: auto; }
+    #sessions, #stability { margin: 0 1; height: auto; }
     #busy { dock: top; height: 1; background: #3584e4; color: white; text-style: bold; padding: 0 2; display: none; }
     #busy.on { display: block; }
-    Confirm, ProfilePicker { align: center middle; }
+    Confirm, ProfilePicker, SessionPicker, TelegramSetup { align: center middle; }
+    #tgdlg { width: 80; max-width: 95%; height: 90%; border: thick $accent; background: $panel; padding: 1 2; }
+    #tgdlg Input { margin-bottom: 1; }
+    #tg-msg { margin-top: 1; height: auto; }
     #dialog { width: 64; height: auto; border: thick $accent; background: $panel; padding: 1 2; }
     #picker { width: 90%; max-width: 110; height: 80%; border: thick $accent; background: $panel; padding: 1 2; }
     #plist { height: 1fr; margin-top: 1; }
@@ -186,6 +312,12 @@ class ClaudeLockTUI(App):
     BINDINGS = [
         Binding("l", "toggle_lock", "Lock"),
         Binding("w", "toggle_wifi", "Wi-Fi only"),
+        Binding("e", "toggle_lan", "LAN only"),
+        Binding("x", "toggle_killswitch", "Kill-switch"),
+        Binding("f", "freeze", "Freeze/thaw"),
+        Binding("R", "resume", "Resume"),
+        Binding("K", "kill_one", "Kill one", show=False),
+        Binding("g", "telegram", "Telegram"),
         Binding("p", "profile", "Profile"),
         Binding("s", "sync", "Sync"),
         Binding("t", "restart_throne", "Restart Throne"),
@@ -217,9 +349,19 @@ class ClaudeLockTUI(App):
                     with Horizontal(classes="switchrow"):
                         yield Switch(id="sw-wifi")
                         yield Static("[b]Wi-Fi only[/]  [dim](w)[/]", classes="sw-text", id="t-wifi")
+                    with Horizontal(classes="switchrow"):
+                        yield Switch(id="sw-lan")
+                        yield Static("[b]LAN only[/]  [dim](e)[/]", classes="sw-text", id="t-lan")
+                    with Horizontal(classes="switchrow"):
+                        yield Switch(id="sw-ks")
+                        yield Static("[b]Kernel kill-switch[/]  [dim](x)[/]", classes="sw-text", id="t-ks")
                     yield Static("", id="profile")
                 with Vertical(classes="card", id="live"):
                     yield Static("", id="live-body")
+            with Vertical(classes="card", id="sessions"):
+                yield Static("", id="sessions-body")
+            with Vertical(classes="card", id="stability"):
+                yield Static("", id="stability-body")
             with Vertical(classes="card", id="activity"):
                 yield Static("", id="activity-body")
         yield Footer()
@@ -228,6 +370,9 @@ class ClaudeLockTUI(App):
         self.query_one("#protection").border_title = "Protection"
         self.query_one("#live").border_title = "Live"
         self.query_one("#activity").border_title = "Activity"
+        self.query_one("#sessions").border_title = "Claude sessions  (f freeze/thaw · R resume · K kill one · k kill all)"
+        self.query_one("#stability").border_title = "Stability, last 24 h"
+        self.stab_at = 0.0
         self.sub_title = f"v{__version__}"
         self.poll()
         self.set_interval(POLL, self._tick)
@@ -293,27 +438,42 @@ class ClaudeLockTUI(App):
             bar.remove_class("on")
 
         sl, sw = self.query_one("#sw-lock", Switch), self.query_one("#sw-wifi", Switch)
+        se, sk = self.query_one("#sw-lan", Switch), self.query_one("#sw-ks", Switch)
         with self.prevent(Switch.Changed):
             sl.value = s.lock_state != "off"
-            sw.value = bool(s.wifi_lock)
+            sw.value = bool(s.wifi_lock) and s.link_kind == "wifi"
+            se.value = bool(s.wifi_lock) and s.link_kind == "ethernet"
+            sk.value = bool(s.killswitch)
         sl.disabled = busy or not s.throne_installed
         sw.disabled = busy or not (s.rule or s.wifi_lock)
+        se.disabled = busy or not (s.rule or s.wifi_lock)
+        sk.disabled = busy
+        ks = ("[green]on[/] · the kernel rejects any packet that tries to reach Anthropic directly" if s.killswitch
+              else "[yellow]missing[/] · press x to load it again" if s.ks_wanted and s.killswitch is False
+              else "[dim]off · nftables rule that blocks leaks even if an app ignores the proxy[/]")
+        self.query_one("#t-ks", Static).update(f"[b]Kernel kill-switch[/]  [dim](x)[/]\n{ks}")
         lock_sub = {"on": "[green]on[/] · pinned, blocked direct, watchdog armed",
                     "partial": "[yellow]partly on[/] · toggle off and on to repair",
                     "off": "[dim]off · Claude uses any route[/]"}[s.lock_state]
         self.query_one("#t-lock", Static).update(f"[b]Claude lock[/]  [dim](l)[/]\n{lock_sub}")
-        if s.wifi_lock:
-            w = s.wifi
-            other = s.link(s.default_iface)
-            o = "LAN" if other and other.kind == "ethernet" else "Wi-Fi too"
-            wsub = f"[green]on[/] · Claude → {w.name if w and w.connected else '[red]not connected[/]'} · rest → {o}"
-            if not s.wifi_bound_ok:
-                wsub += " [yellow]· binding not on profile, press s[/]"
-        elif not s.rule:
-            wsub = "[dim]turn the lock on first[/]"
-        else:
-            wsub = "[dim]off · keep LAN for downloads, Wi-Fi for Claude[/]"
-        self.query_one("#t-wifi", Static).update(f"[b]Wi-Fi only[/]  [dim](w)[/]\n{wsub}")
+        for kind, wid, key, idle in (("wifi", "#t-wifi", "w", "keep LAN for downloads, Wi-Fi for Claude"),
+                                     ("ethernet", "#t-lan", "e", "Claude on the cable, everything else on Wi-Fi")):
+            name = "Wi-Fi" if kind == "wifi" else "LAN"
+            if s.wifi_lock and s.link_kind == kind:
+                w = s.wifi
+                other = s.link(s.default_iface)
+                o = ("LAN" if other.kind == "ethernet" else "Wi-Fi") if other and other.iface != s.wifi_lock \
+                    else f"{name} too"
+                wsub = f"[green]on[/] · Claude → {w.name if w and w.connected else '[red]not connected[/]'} · rest → {o}"
+                if not s.wifi_bound_ok:
+                    wsub += " [yellow]· binding not on profile, press s[/]"
+            elif not s.rule:
+                wsub = "[dim]turn the lock on first[/]"
+            elif not s.first(kind):
+                wsub = f"[dim]no {name} card[/]"
+            else:
+                wsub = f"[dim]off · {idle}[/]"
+            self.query_one(wid, Static).update(f"[b]{name} only[/]  [dim]({key})[/]\n{wsub}")
 
         pt = Text()
         pt.append("\nProfile  ", style="dim")
@@ -341,9 +501,16 @@ class ClaudeLockTUI(App):
             if s.wifi_lock:
                 good = set(s.claude_conns) == {s.wifi_lock}
                 rows.append(line("ok" if good else "warn", "Claude traffic",
-                                 parts + (" · verified Wi-Fi only" if good else " · not all on Wi-Fi")))
+                                 parts + (f" · verified {s.link_name} only" if good else f" · not all on {s.link_name}")))
             else:
                 rows.append(line("ok", "Claude traffic", parts))
+        if s.direct:
+            rows.append(line("bad", "Direct", f"{s.direct} connection(s) to Anthropic bypass the proxy"))
+        ex = s.exit or {}
+        if ex.get("ip"):
+            rows.append(line("bad" if ex.get("bad") else "ok", "Exit",
+                             f"{ex.get('country')} · {ex.get('ip')} · via {ex.get('colo')} · {ago(ex.get('at', 0))}"
+                             + (" · BLOCKED REGION" if ex.get("bad") else "")))
         for kind, name in (("wifi", "Wi-Fi"), ("ethernet", "LAN")):
             l = next((x for x in s.links if x.kind == kind), None)
             if not l:
@@ -362,11 +529,11 @@ class ClaudeLockTUI(App):
                              ("running" if s.throne_running else "stopped") + f" · {s.route_profile}"))
         wl, wt = s.watchdog_view(cfg.interval)
         rows.append(line(wl, "Watchdog", wt))
-        rows.append(line("ok" if s.sessions else "off", "Claude sessions",
-                         f"{len(s.sessions)} running" if s.sessions else "none"))
-        for ses in s.sessions[:6]:
-            rows.append(line(None, f"  └ {ses['pid']}", f"{ses['cwd']}  ({ago(ses['since'])})"))
         self.query_one("#live-body", Static).update(grid(rows))
+        self.render_sessions(s)
+        if time.time() - self.stab_at > 60:
+            self.stab_at = time.time()
+            self.render_stability()
 
         evs = events(8)
         et = []
@@ -379,6 +546,82 @@ class ClaudeLockTUI(App):
             et.append(t)
         self.query_one("#activity-body", Static).update(
             Text("\n").join(et) if et else Text(" Nothing yet. Actions and watchdog alerts show up here.", style="dim"))
+
+    def render_sessions(self, s: Snapshot) -> None:
+        out: list[Text] = []
+        for x in s.sessions:
+            t = Text()
+            if x.frozen:
+                t.append(" ❄ frozen   ", style=f"bold {COLORS['busy']}")
+            elif x.status == "busy":
+                t.append(" ● working  ", style=f"bold {COLORS['warn']}")
+            elif x.status == "idle":
+                t.append(" ● idle     ", style=COLORS["ok"])
+            else:
+                t.append(" ● running  ", style="dim")
+            t.append(x.label, style="bold")
+            t.append(f"\n   {x.short_cwd} · {x.where} · PID {x.pid} · started {ago(x.started)}", style="dim")
+            if x.model or x.context:
+                t.append(f"\n   {x.model} · context {tok(x.context)} · {tok(x.tokens_out)} tokens out", style="dim")
+            if x.last_prompt:
+                t.append(f"\n   › {x.last_prompt[:140]}", style="italic dim")
+            out.append(t)
+        rest = s.interrupted + [{"id": o.id, "label": o.label, "cwd": o.cwd, "why": "died while working",
+                                 "killed": o.updated, "working": True} for o in s.orphans]
+        if rest:
+            out.append(Text("\n Interrupted  (R to resume)", style="bold"))
+            for d in rest[:8]:
+                t = Text()
+                t.append(" ⏸ ", style=COLORS["warn"] if d.get("working") else "dim")
+                t.append(d.get("label") or d["id"][:8], style="bold")
+                t.append(f"  {'mid-task · ' if d.get('working') else ''}{d.get('why', '')} · {ago(d.get('killed', 0))}"
+                         + (" · resumes by itself" if d.get("auto") else ""), style="dim")
+                out.append(t)
+        self.query_one("#sessions-body", Static).update(
+            Text("\n").join(out) if out else Text(" No Claude sessions running.", style="dim"))
+
+    @work(thread=True, group="stab")
+    def render_stability(self) -> None:
+        h = self.ctl.history(24)
+        body = self.query_one("#stability-body", Static)
+        if not h:
+            self.call_from_thread(body.update, Text(" No history yet: the watchdog records one line per minute.", style="dim"))
+            return
+        ok = sum(d["ok"] for d in h)
+        fail = sum(d["fail"] for d in h)
+        up = ok / max(1, ok + fail)
+        ms = sorted(d["ms"] for d in h if d.get("ms"))
+        drops = sum(1 for e in events(500) if e["kind"] == "down" and time.time() - e["t"] < 86400)
+        lv = "ok" if up >= 0.99 else "warn" if up >= 0.9 else "bad"
+        t = Text(" ")
+        t.append(f"{100 * up:.2f}%", style=f"bold {COLORS[lv]}")
+        t.append(" up   ", style="dim")
+        if ms:
+            t.append(f"{ms[len(ms) // 2]} ms", style="bold")
+            t.append(" median   ", style="dim")
+            t.append(f"{ms[min(len(ms) - 1, int(len(ms) * .95))]} ms", style="bold")
+            t.append(" p95   ", style="dim")
+        t.append(str(drops), style=f"bold {COLORS['ok' if not drops else 'warn']}")
+        t.append(" drops\n\n ", style="dim")
+        blocks = "▁▂▃▄▅▆▇█"
+        for b in self.ctl.hourly(h, 24):
+            if b["up"] is None:
+                t.append("· ", style="dim")
+            else:
+                l2 = "ok" if b["up"] >= 0.99 else "warn" if b["up"] >= 0.9 else "bad"
+                t.append(blocks[max(0, min(7, round((b["up"] - 0.8) / 0.2 * 7)))] + " ", style=COLORS[l2])
+        t.append("\n 24 h ago" + " " * 34 + "now", style="dim")
+        per = self.ctl.per_profile(h)
+        if per:
+            t.append("\n\n Profiles", style="bold")
+            cur = self.snap.profile.id if self.snap and self.snap.profile else None
+            for x in per[:5]:
+                l3 = "ok" if x["up"] >= 0.99 else "warn" if x["up"] >= 0.9 else "bad"
+                t.append(f"\n  {'●' if x['id'] == cur else ' '} ", style=COLORS["busy"])
+                t.append(f"{x['name'][:34]:<34} ")
+                t.append(f"{100 * x['up']:6.2f}%", style=COLORS[l3])
+                t.append(f"  {(str(round(x['ms'])) + ' ms') if x['ms'] else '—':>8}  {x['checks']} checks", style="dim")
+        self.call_from_thread(body.update, t)
 
     # ---------- actions ----------
     def _sudo_ready(self) -> bool:
@@ -434,6 +677,14 @@ class ClaudeLockTUI(App):
     def wifi_switch(self, e: Switch.Changed) -> None:
         self.action_toggle_wifi(e.value)
 
+    @on(Switch.Changed, "#sw-lan")
+    def lan_switch(self, e: Switch.Changed) -> None:
+        self.action_toggle_lan(e.value)
+
+    @on(Switch.Changed, "#sw-ks")
+    def ks_switch(self, e: Switch.Changed) -> None:
+        self.action_toggle_killswitch(e.value)
+
     def _reset_switches(self) -> None:
         if self.snap:
             self.render_snap(self.snap)
@@ -459,20 +710,94 @@ class ClaudeLockTUI(App):
                                      "Turn off", danger=True), go)
 
     def action_toggle_wifi(self, want: bool | None = None) -> None:
+        self._toggle_link("wifi", want)
+
+    def action_toggle_lan(self, want: bool | None = None) -> None:
+        self._toggle_link("ethernet", want)
+
+    def _toggle_link(self, kind: str, want: bool | None) -> None:
         s = self.snap
         if not s or self.acting:
             return self._reset_switches()
-        on = bool(s.wifi_lock)
+        on = bool(s.wifi_lock) and s.link_kind == kind
         want = (not on) if want is None else want
         if want == on:
             return
+        name = "Wi-Fi" if kind == "wifi" else "LAN"
         if want and not s.rule:
             self.notify("Turn the Claude lock on first", severity="warning")
             return self._reset_switches()
-        if want and not s.wifi:
-            self.notify("No Wi-Fi card found", severity="warning")
+        if want and not s.first(kind):
+            self.notify(f"No {name} card found", severity="warning")
             return self._reset_switches()
-        self.run_op(self.ctl.wifi_on if want else self.ctl.wifi_off)
+        if want:
+            self.run_op(self.ctl.link_on, kind)
+        else:
+            self.run_op(self.ctl.link_off)
+
+    def action_toggle_killswitch(self, want: bool | None = None) -> None:
+        s = self.snap
+        if not s or self.acting:
+            return self._reset_switches()
+        on = bool(s.killswitch)
+        want = (not on) if want is None else want
+        if want == on:
+            return
+        self.run_op(self.ctl.killswitch_on if want else self.ctl.killswitch_off)
+
+    def action_freeze(self) -> None:
+        s = self.snap
+        if not s:
+            return
+        if any(x.frozen for x in s.sessions):
+            self.run_op(self.ctl.thaw_sessions, sudo=False)
+        elif s.sessions:
+            self.push_screen(Confirm("Freeze every Claude session?",
+                                     "They stop on the spot and send nothing. Press f again to let them carry on.",
+                                     "Freeze"), lambda yes: yes and self.run_op(self.ctl.freeze_sessions, sudo=False))
+        else:
+            self.notify("No Claude sessions running")
+
+    def action_resume(self) -> None:
+        s = self.snap
+        if not s:
+            return
+        rest = s.interrupted + [{"id": o.id, "label": o.label, "why": "died while working", "working": True,
+                                 "killed": o.updated} for o in s.orphans]
+        if not rest:
+            self.notify("Nothing to resume")
+            return
+        items = [("all", Text("▶ Resume all", style="bold"))] if len(rest) > 1 else []
+        for d in rest:
+            t = Text()
+            t.append(f"{d.get('label') or d['id'][:8]}", style="bold")
+            t.append(f"   {'mid-task · ' if d.get('working') else ''}{d.get('why', '')} · {ago(d.get('killed', 0))}",
+                     style="dim")
+            items.append((d["id"], t))
+
+        def picked(v):
+            if v == "all":
+                self.run_op(self.ctl.resume_all, sudo=False)
+            elif v:
+                self.run_op(self.ctl.resume_session, v, sudo=False)
+        self.push_screen(SessionPicker("Resume a session (Claude is told to continue)", items), picked)
+
+    def action_telegram(self) -> None:
+        self.push_screen(TelegramSetup(self.ctl), lambda changed: changed and self.poll())
+
+    def action_kill_one(self) -> None:
+        s = self.snap
+        if not s or not s.sessions:
+            self.notify("No Claude sessions running")
+            return
+        items = []
+        for x in s.sessions:
+            t = Text()
+            t.append(x.label, style="bold")
+            t.append(f"   {x.short_cwd} · {x.where} · PID {x.pid}", style="dim")
+            items.append((str(x.pid), t))
+        self.push_screen(SessionPicker("Kill one session (it stays resumable)", items),
+                         lambda v: v and self.run_op(self.ctl.kill_session, int(v), sudo=False))
 
     def action_profile(self) -> None:
         if self.acting or not self.snap:
@@ -507,7 +832,7 @@ class ClaudeLockTUI(App):
             self.notify("No Claude sessions running")
             return
         self.push_screen(Confirm(f"Kill {n} Claude session{'s' if n != 1 else ''}?",
-                                 "Unsaved conversations in them end immediately.", "Kill all", danger=True),
+                                 "They stop immediately. You can resume them later with R.", "Kill all", danger=True),
                          lambda yes: yes and self._kill())
 
     @work(thread=True)

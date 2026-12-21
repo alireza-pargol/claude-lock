@@ -8,7 +8,7 @@ import sys
 import time
 
 from . import __version__
-from .core import Controller, Snapshot, events
+from .core import KIND_NAME, Controller, Snapshot, events
 from .system import OpError
 
 try:
@@ -45,8 +45,15 @@ def show_status(s: Snapshot) -> None:
         ("Lock", {"on": "[green]● on[/]", "off": "[bright_black]○ off[/]", "partial": "[yellow]◐ partial[/]"}[s.lock_state]
          + f"  [dim]rule {'✓' if s.rule else '✗'}  hosts {'✓' if s.hosts else '✗'}  env {'✓' if s.env else '✗'}"
            f"  watchdog {'✓' if s.watchdog_active else '✗'}[/]"),
-        ("Wi-Fi lock", (f"[green]● on[/] {s.wifi_lock}" + ("" if s.wifi_bound_ok else " [yellow](profile not bound!)[/]"))
-         if s.wifi_lock else "[bright_black]○ off[/]"),
+        ("Link lock", (f"[green]● {s.link_name} only[/] {s.wifi_lock}"
+                       + ("" if s.wifi_bound_ok else " [yellow](profile not bound!)[/]"))
+         if s.wifi_lock else "[bright_black]○ off (any route)[/]"),
+        ("Kill-switch", "[dim]not checked[/]" if s.killswitch is None else
+         "[green]● active[/] [dim]direct packets to Anthropic rejected[/]" if s.killswitch else
+         ("[yellow]○ missing[/]" if s.ks_wanted else "[bright_black]○ off[/]")),
+        ("Exit", (f"{'[red]● ' if s.exit.get('bad') else '[green]● '}{s.exit.get('country')}[/] {s.exit.get('ip')} "
+                  f"[dim]via {s.exit.get('colo')} · {_ago(s.exit.get('at', 0))}[/]") if s.exit and s.exit.get("ip")
+         else "[dim]not checked yet[/]"),
         ("Throne", _yn(s.throne_running, "running", "stopped") + (f"  [dim]{s.route_profile}[/]" if s.route_profile else "")),
     ]
     for l in s.links:
@@ -57,7 +64,12 @@ def show_status(s: Snapshot) -> None:
                            else f"[bright_black]○ disconnected[/] [dim]{l.iface}[/]") + default))
     conns = ", ".join(f"{k or 'unbound'} ×{v}" for k, v in s.claude_conns.items()) or "[dim]none open[/]"
     rows.append(("Claude traffic", conns))
-    rows.append(("Sessions", f"{len(s.sessions)} Claude process(es)"))
+    if s.direct:
+        rows.append(("Direct", f"[red]● {s.direct} connection(s) to Anthropic bypass the proxy[/]"))
+    rows.append(("Sessions", f"{len(s.sessions)} running" + (f", [cyan]{len(s.frozen.get('pids', []))} frozen[/]"
+                                                             if s.frozen.get("pids") else "")
+                 + (f", [yellow]{len(s.interrupted) + len(s.orphans)} interrupted[/] [dim](claude-lock resume)[/]"
+                    if s.interrupted or s.orphans else "")))
     if console:
         t = Table.grid(padding=(0, 2))
         t.add_column(style="dim", justify="right")
@@ -71,6 +83,66 @@ def show_status(s: Snapshot) -> None:
             p(f"{k:>15}  {v}")
 
 
+def _ago(t: float) -> str:
+    d = max(0, time.time() - t)
+    return "just now" if d < 5 else f"{int(d)}s ago" if d < 60 else f"{int(d // 60)}m ago" if d < 3600 \
+        else f"{int(d // 3600)}h ago" if d < 86400 else time.strftime("%b %d", time.localtime(t))
+
+
+def _tok(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
+
+
+def show_sessions(s: Snapshot) -> None:
+    if not s.sessions:
+        p("[dim]No Claude sessions running[/]")
+    for x in s.sessions:
+        st = ("[cyan]❄ frozen[/]" if x.frozen else "[yellow]● working[/]" if x.status == "busy"
+              else "[green]● idle[/]" if x.status == "idle" else "[dim]● ?[/]")
+        p(f"\n {st}  [bold]{x.label}[/]")
+        p(f"    [dim]{x.short_cwd} · {x.where} · PID {x.pid} · id {x.id[:8]} · started {_ago(x.started)}[/]")
+        if x.model or x.context:
+            p(f"    [dim]{x.model} · context {_tok(x.context)} · {_tok(x.tokens_out)} out[/]")
+        if x.last_prompt:
+            p(f"    [dim]› {x.last_prompt[:110]}[/]")
+    rest = s.interrupted + [{"id": o.id, "label": o.label, "cwd": o.cwd, "why": "died while working",
+                             "killed": o.updated, "working": True} for o in s.orphans]
+    if rest:
+        p("\n [bold]Interrupted[/] [dim](claude-lock resume ID | all)[/]")
+        for d in rest:
+            mark = "[yellow]mid-task[/]" if d.get("working") else "[dim]idle[/]"
+            p(f"  {d['id'][:8]}  {mark}  [bold]{d.get('label', '')}[/]  "
+              f"[dim]{d.get('cwd', '').replace(os.path.expanduser('~'), '~', 1)} · {d.get('why', '')} · {_ago(d.get('killed', 0))}[/]")
+    p()
+
+
+def show_history(c: Controller, hours: int) -> None:
+    h = c.history(hours)
+    if not h:
+        p("[dim]No history yet: the watchdog writes one line per minute.[/]")
+        return
+    blocks = " ▁▂▃▄▅▆▇█"
+    line, lat = "", ""
+    for b in c.hourly(h, hours):
+        if b["up"] is None:
+            line += "[dim]·[/]"
+        else:
+            col = "green" if b["up"] >= 0.99 else "yellow" if b["up"] >= 0.9 else "red"
+            line += f"[{col}]{blocks[max(1, round(b['up'] * 8))]}[/]"
+    ok = sum(d["ok"] for d in h)
+    fail = sum(d["fail"] for d in h)
+    p(f"\n Uptime, last {hours} h (one bar per hour, oldest left)\n {line}   [bold]{100 * ok / max(1, ok + fail):.2f}%[/]")
+    ms = [d["ms"] for d in h if d.get("ms")]
+    if ms:
+        ms.sort()
+        p(f" Latency  median {ms[len(ms) // 2]} ms · p95 {ms[int(len(ms) * .95)]} ms")
+    p("\n [bold]Per profile[/]")
+    for x in c.per_profile(h):
+        p(f"  {x['id']!s:>4}  {x['name'][:30]:<30} {100 * x['up']:6.2f}%  "
+          f"{(str(round(x['ms'])) + ' ms') if x['ms'] else '—':>8}  [dim]{x['checks']} checks[/]")
+    p()
+
+
 def snapshot_json(s: Snapshot) -> dict:
     level, title, detail = s.health
     pr = s.profile
@@ -79,10 +151,12 @@ def snapshot_json(s: Snapshot) -> dict:
         "lock": s.lock_state, "rule": s.rule, "hosts": s.hosts, "env": s.env,
         "watchdog": {"active": s.watchdog_active, "enabled": s.watchdog_enabled},
         "profile": pr and {"id": pr.id, "name": pr.name, "type": pr.type, "server": pr.server, "bound": pr.bound},
-        "wifi_lock": s.wifi_lock, "wifi_bound_ok": s.wifi_bound_ok,
+        "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
+        "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
+        "frozen": s.frozen, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
         "throne_running": s.throne_running, "default_iface": s.default_iface,
         "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
-        "sessions": s.sessions, "proxy": s.proxy and s.proxy.__dict__,
+        "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
     }
 
 
@@ -118,12 +192,47 @@ def main(argv=None) -> None:
     st.add_argument("-w", "--watch", action="store_true", help="refresh every 3 s")
     sub.add_parser("on", help="turn the lock on")
     sub.add_parser("off", help="turn the lock off and restore the old setup")
-    w = sub.add_parser("wifi", help="lock Claude's traffic to the Wi-Fi card")
+    w = sub.add_parser("wifi", help="lock Claude's traffic to the Wi-Fi card (the rest moves to the LAN)")
     w.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    w = sub.add_parser("lan", help="lock Claude's traffic to the LAN card (the rest moves to Wi-Fi)")
+    w.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    se = sub.add_parser("sessions", help="Claude sessions in detail, and the interrupted ones")
+    se.add_argument("--json", action="store_true")
+    rs = sub.add_parser("resume", help="reopen an interrupted session (or all) and let Claude continue")
+    rs.add_argument("id", nargs="?", default="all", help="session id (prefix) or 'all'")
+    rs.add_argument("--no-prompt", action="store_true", help="just reopen it, do not ask Claude to continue")
+    sub.add_parser("freeze", help="pause every Claude session now (SIGSTOP)")
+    sub.add_parser("thaw", help="let frozen Claude sessions carry on")
+    ks = sub.add_parser("killswitch", help="kernel rule that rejects direct packets to Anthropic")
+    ks.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    sub.add_parser("exit", help="check now which IP and country Claude comes out of")
+    hi = sub.add_parser("history", help="uptime and latency per hour and per profile")
+    hi.add_argument("-H", "--hours", type=int, default=24)
+    fo = sub.add_parser("failover", help="backup profiles to try when the pinned one stays down")
+    fo.add_argument("profiles", nargs="*", help="profile ids or names, in order; 'off' clears the list")
+    fo.add_argument("--after", type=int, help="seconds down before switching")
+    tg = sub.add_parser("telegram", help="your own Telegram bot: alerts, and /cl commands",
+                        description="setup: --token from @BotFather, --chat your chat id (or 'detect' after sending "
+                                    "/start to the bot). Several chats: --chat 111,222")
+    tg.add_argument("action", nargs="?", default="status",
+                    choices=["status", "setup", "detect", "test", "on", "off", "listen", "no-listen", "forget"])
+    tg.add_argument("--token")
+    tg.add_argument("--chat", help="chat id(s), comma separated")
+    tg.add_argument("--forward", help="shell command for every non-/cl message (env TG_TEXT, TG_CHAT, TG_UPDATE)")
+    tg.add_argument("--proxy", help="proxy for Telegram itself, e.g. http://127.0.0.1:2080 ('' = none)")
+    tg.add_argument("--listen", action=argparse.BooleanOptionalAction, default=None,
+                    help="answer /cl commands (only one program can read a bot's messages)")
+    sub.add_parser("bot", help=argparse.SUPPRESS)            # the listener, run by claude-lock-bot.service
+    tgc = sub.add_parser("tg", help=argparse.SUPPRESS)          # bot bridge: plain-text answer
+    tgc.add_argument("words", nargs="*")
+    dr = sub.add_parser("on-drop", help="what the watchdog does when the route drops")
+    dr.add_argument("mode", nargs="?", choices=["freeze", "kill"])
+    dr.add_argument("--max", type=int, help="seconds frozen before killing (freeze mode)")
     pr = sub.add_parser("profile", help="list profiles or switch Claude to one")
     pr.add_argument("target", nargs="?", help="profile id or part of its name")
     sub.add_parser("sync", help="adopt the profile chosen in Throne's own window")
-    sub.add_parser("kill", help="kill all Claude sessions now")
+    kl = sub.add_parser("kill", help="kill all Claude sessions now (or one PID); they stay resumable")
+    kl.add_argument("pid", nargs="?", type=int)
     sub.add_parser("restart-throne", help="restart Throne without tripping the watchdog")
     ev = sub.add_parser("events", help="recent activity")
     ev.add_argument("-n", type=int, default=20)
@@ -166,13 +275,118 @@ def main(argv=None) -> None:
         run_action(c.lock_on)
     elif a.cmd == "off":
         run_action(c.lock_off)
-    elif a.cmd == "wifi":
+    elif a.cmd in ("wifi", "lan"):
+        kind = "wifi" if a.cmd == "wifi" else "ethernet"
         if a.action == "on":
-            run_action(c.wifi_on)
+            run_action(c.link_on, kind)
         elif a.action == "off":
-            run_action(c.wifi_off)
+            ll = c.link_lock()
+            if ll and ll.get("kind") != kind:
+                p(f"[yellow]Claude is locked to {KIND_NAME[ll['kind']]}, not {KIND_NAME[kind]}; nothing changed[/]")
+            else:
+                run_action(c.link_off)
         else:
             show_status(c.snapshot())
+    elif a.cmd == "sessions":
+        s = c.snapshot(check_proxy=False)
+        if a.json:
+            print(json.dumps({"sessions": [x.to_dict() for x in s.sessions], "interrupted": s.interrupted,
+                              "orphans": [o.to_dict() for o in s.orphans], "frozen": s.frozen},
+                             indent=2, ensure_ascii=False))
+        else:
+            show_sessions(s)
+    elif a.cmd == "resume":
+        if a.id == "all":
+            run_action(c.resume_all)
+        else:
+            run_action(c.resume_session, a.id, None if a.no_prompt else "default")
+    elif a.cmd == "freeze":
+        run_action(c.freeze_sessions)
+    elif a.cmd == "thaw":
+        run_action(c.thaw_sessions)
+    elif a.cmd == "killswitch":
+        if a.action == "on":
+            run_action(c.killswitch_on)
+        elif a.action == "off":
+            run_action(c.killswitch_off)
+        else:
+            from .system import killswitch_active
+            v = killswitch_active(c.cfg.block_ranges)
+            p({True: "[green]● active[/]: direct packets to Anthropic are rejected",
+               False: "[bright_black]○ not active[/]", None: "[yellow]? cannot tell (no network)[/]"}[v])
+    elif a.cmd == "exit":
+        d = c.check_exit()
+        if d.get("ok"):
+            p(f"{'[red]●' if d['bad'] else '[green]●'} {d['country']}[/] {d['ip']} [dim]via Cloudflare {d['colo']}[/]"
+              + (" [red]blocked region![/]" if d["bad"] else ""))
+        else:
+            p(f"[red]✗ {d['error']}[/]")
+            sys.exit(1)
+    elif a.cmd == "history":
+        show_history(c, a.hours)
+    elif a.cmd == "failover":
+        if a.profiles:
+            c.cfg.failover_profiles = [] if a.profiles == ["off"] else [pick_profile(c, x) for x in a.profiles]
+        if a.after:
+            c.cfg.failover_after = a.after
+        if a.profiles or a.after:
+            c.set_option(failover_profiles=c.cfg.failover_profiles, failover_after=c.cfg.failover_after)
+        names = {x.id: x.name for x in c.throne.profiles()}
+        lst = c.cfg.failover_profiles
+        p(("Failover after %ds: " % c.cfg.failover_after + " → ".join(f"{i} ({names.get(i, '?')})" for i in lst))
+          if lst else "[dim]No failover profiles (claude-lock failover ID [ID…])[/]")
+    elif a.cmd == "on-drop":
+        if a.mode:
+            c.cfg.on_drop = a.mode
+        if a.max:
+            c.cfg.freeze_max = a.max
+        if a.mode or a.max:
+            c.set_option(on_drop=c.cfg.on_drop, freeze_max=c.cfg.freeze_max)
+        p(f"On drop: [bold]{c.cfg.on_drop}[/]" + (f" (kill after {c.cfg.freeze_max}s frozen)" if c.cfg.on_drop == "freeze" else "")
+          + f" · auto-resume {'on' if c.cfg.auto_resume else 'off'}")
+    elif a.cmd == "telegram":
+        if a.action == "detect":
+            tok = a.token
+            try:
+                found = c.telegram_detect(tok)
+            except OpError as e:
+                p(f"[red]✗ {e}[/]")
+                sys.exit(1)
+            if not found:
+                p("[yellow]Nobody has written to the bot yet. Send it /start from Telegram, then run this again.[/]")
+            for f in found:
+                p(f"  [bold]{f['id']}[/]  {f['name']} [dim]{f['type']}[/]")
+            if found:
+                p(f"[dim]then: claude-lock telegram setup --chat {found[0]['id']}[/]")
+        elif a.action == "setup":
+            run_action(lambda progress: c.telegram_setup(
+                a.token, a.chat.split(",") if a.chat is not None else None,
+                True if a.token or a.chat else None, a.listen, a.forward, a.proxy, progress=progress))
+        elif a.action in ("on", "off"):
+            run_action(lambda progress: c.telegram_setup(alerts=a.action == "on", progress=progress))
+        elif a.action in ("listen", "no-listen"):
+            run_action(lambda progress: c.telegram_setup(listen=a.action == "listen", progress=progress))
+        elif a.action == "test":
+            run_action(c.telegram_test)
+        elif a.action == "forget":
+            run_action(c.telegram_forget)
+        d = c.telegram_status(check=a.action == "status")
+        p(f"\n Bot       {'@' + d['bot'] if d['bot'] else '[dim]—[/]'}  [dim]token {d['token'] or 'not set'}[/]")
+        p(f" Chats     {', '.join(d['chats']) or '[dim]none[/]'}")
+        p(f" Alerts    {'[green]on[/]' if d['alerts'] else '[dim]off[/]'}")
+        p(f" Commands  " + ("[green]listening[/]" if d['listening'] else "[yellow]on, but not running[/]"
+                            if d['listen'] else "[dim]off (another program may read the bot; it can call "
+                                                 "'claude-lock tg WORDS')[/]"))
+        if d["forward"]:
+            p(f" Forward   {d['forward']}")
+        if d["error"]:
+            p(f" [red]✗ {d['error']}[/]")
+        p()
+    elif a.cmd == "bot":
+        from .telegram import listen
+        listen(c.cfg, c.answer)
+    elif a.cmd == "tg":
+        print(c.answer(a.words))
     elif a.cmd == "profile":
         if a.target:
             run_action(c.set_profile, pick_profile(c, a.target))
@@ -184,7 +398,10 @@ def main(argv=None) -> None:
     elif a.cmd == "sync":
         run_action(c.sync)
     elif a.cmd == "kill":
-        p(c.kill_sessions())
+        if a.pid:
+            run_action(c.kill_session, a.pid)
+        else:
+            p(c.kill_sessions())
     elif a.cmd == "restart-throne":
         run_action(c.restart_throne)
     elif a.cmd == "events":

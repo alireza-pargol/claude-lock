@@ -71,6 +71,18 @@ CSS = """
 }
 .badge.green { background: alpha(#2ec27e, 0.16); color: #26a269; }
 .event-time { font-feature-settings: "tnum"; }
+.badge.blue { background: alpha(#3584e4, 0.16); color: #1c71d8; }
+.badge.amber { background: alpha(#e5a50a, 0.18); color: #9c6e03; }
+.badge.red { background: alpha(#e01b24, 0.16); color: #c01c28; }
+.prompt { font-style: italic; opacity: 0.75; }
+.stat { padding: 10px 12px; }
+.stat .stat-value { font-size: 1.35em; font-weight: 800; font-feature-settings: "tnum"; }
+.stat .stat-label { font-size: 0.82em; opacity: 0.65; }
+.stat.ok .stat-value { color: #26a269; }
+.stat.warn .stat-value { color: #c88800; }
+.stat.bad .stat-value { color: #e01b24; }
+.axis { font-size: 0.78em; opacity: 0.55; font-feature-settings: "tnum"; }
+.legend-dot { border-radius: 99px; min-width: 8px; min-height: 8px; }
 """
 
 
@@ -164,6 +176,114 @@ class Sparkline(Gtk.DrawingArea):
             cr.fill()
 
 
+def tok(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
+
+
+def badge(text: str, color: str = "") -> Gtk.Label:
+    b = Gtk.Label(label=text, valign=Gtk.Align.CENTER)
+    b.add_css_class("badge")
+    if color:
+        b.add_css_class(color)
+    return b
+
+
+class UptimeChart(Gtk.DrawingArea):
+    """24 hourly bars (height and color = uptime) with the median latency drawn over them."""
+
+    def __init__(self):
+        super().__init__(content_height=92, hexpand=True, has_tooltip=True)
+        self.hours: list[dict] = []
+        self.set_draw_func(self._draw)
+        self.connect("query-tooltip", self._tip)
+
+    def set(self, hours: list[dict]) -> None:
+        self.hours = hours
+        self.queue_draw()
+
+    def _geom(self, w):
+        n = len(self.hours) or 24
+        gap = 4
+        return n, gap, (w - gap * (n - 1)) / n
+
+    def _draw(self, _a, cr, w, h):
+        n, gap, bw = self._geom(w)
+        fg = self.get_color()
+        top, base = 6, h - 2
+        # faint guide lines
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.08)
+        for y in (top, (top + base) / 2):
+            cr.rectangle(0, y, w, 1)
+        cr.fill()
+        for i, b in enumerate(self.hours):
+            x = i * (bw + gap)
+            up = b["up"]
+            if up is None:
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.10)
+                self._rr(cr, x, base - 4, bw, 4, 2)
+                cr.fill()
+                continue
+            if up >= 0.99:
+                cr.set_source_rgba(0.18, 0.76, 0.49, 0.85)
+            elif up >= 0.9:
+                cr.set_source_rgba(0.90, 0.65, 0.04, 0.9)
+            else:
+                cr.set_source_rgba(0.88, 0.11, 0.14, 0.9)
+            bh = max(6, (base - top) * (0.12 + 0.88 * max(0.0, (up - 0.8) / 0.2)))
+            self._rr(cr, x, base - bh, bw, bh, min(4, bw / 2))
+            cr.fill()
+        # latency line
+        pts = [(i * (bw + gap) + bw / 2, b["ms"]) for i, b in enumerate(self.hours) if b.get("ms")]
+        if pts:
+            hi = max(max(v for _x, v in pts) * 1.2, 300)
+            xy = [(x, base - (base - top) * min(v, hi) / hi) for x, v in pts]
+            cr.set_source_rgba(0.21, 0.52, 0.89, 0.95)
+            cr.set_line_width(2)
+            cr.move_to(*xy[0])
+            for p in xy[1:]:
+                cr.line_to(*p)
+            cr.stroke()
+            for x, y in xy:
+                cr.arc(x, y, 2.6, 0, 6.3)
+                cr.fill()
+
+    @staticmethod
+    def _rr(cr, x, y, w, h, r):
+        r = min(r, w / 2, h / 2)
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -1.5708, 0)
+        cr.line_to(x + w, y + h)
+        cr.line_to(x, y + h)
+        cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+        cr.close_path()
+
+    def _tip(self, _w, x, _y, _kb, tip):
+        if not self.hours:
+            return False
+        n, gap, bw = self._geom(self.get_width())
+        i = min(n - 1, max(0, int(x // (bw + gap))))
+        b = self.hours[i]
+        t = time.strftime("%H:00", time.localtime(b["t"])) + "–" + time.strftime("%H:00", time.localtime(b["t"] + 3600))
+        if b["up"] is None:
+            tip.set_text(f"{t}  ·  no data")
+        else:
+            tip.set_text(f"{t}  ·  {100 * b['up']:.2f}% up" + (f"  ·  {round(b['ms'])} ms" if b.get("ms") else ""))
+        return True
+
+
+def stat_tile(label: str) -> tuple[Gtk.Widget, Gtk.Label]:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+    box.add_css_class("card")
+    box.add_css_class("stat")
+    v = Gtk.Label(label="—", xalign=0)
+    v.add_css_class("stat-value")
+    l = Gtk.Label(label=label, xalign=0)
+    l.add_css_class("stat-label")
+    box.append(v)
+    box.append(l)
+    return box, v
+
+
 class ProfileDialog(Adw.Dialog):
     def __init__(self, ctl: Controller, current: int, on_pick):
         super().__init__(title="Choose a profile", content_width=460, content_height=620)
@@ -250,6 +370,7 @@ class Window(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Restart Throne", "win.restart-throne")
         menu.append("Sync from Throne", "win.sync")
+        menu.append("Check exit IP now", "win.exit")
         menu.append("Open config file", "win.config")
         menu.append("Watchdog log", "win.journal")
         menu.append("About Claude Lock", "win.about")
@@ -262,6 +383,7 @@ class Window(Adw.ApplicationWindow):
         for name, cb in (("restart-throne", lambda *_: self.act(self.ctl.restart_throne)),
                          ("sync", lambda *_: self.act(self.ctl.sync)),
                          ("config", lambda *_: self.open_config()),
+                         ("exit", lambda *_: self.act(self.check_exit)),
                          ("journal", lambda *_: self.open_journal()),
                          ("about", lambda *_: self.about())):
             a = Gio.SimpleAction.new(name, None)
@@ -273,7 +395,11 @@ class Window(Adw.ApplicationWindow):
         page.append(self.build_hero())
         page.append(self.build_protection())
         page.append(self.build_profile())
+        page.append(self.build_sessions())
         page.append(self.build_live())
+        page.append(self.build_smart())
+        page.append(self.build_stability())
+        page.append(self.build_telegram())
         page.append(self.build_activity())
 
         clamp = Adw.Clamp(maximum_size=600)
@@ -320,14 +446,185 @@ class Window(Adw.ApplicationWindow):
     def build_protection(self) -> Gtk.Widget:
         g = Adw.PreferencesGroup(title="Protection")
         self.sw_lock = Adw.SwitchRow(title="Claude lock",
-                                     subtitle="Pin Claude to one Throne profile, block direct access, kill sessions when it drops")
+                                     subtitle="Pin Claude to one Throne profile, block direct access, pause sessions when it drops")
         self.sw_lock.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
         self.sw_lock.connect("notify::active", self.on_lock)
         g.add(self.sw_lock)
         self.sw_wifi = Adw.SwitchRow(title="Wi-Fi only")
         self.sw_wifi.add_prefix(Gtk.Image(icon_name="network-wireless-symbolic"))
-        self.sw_wifi.connect("notify::active", self.on_wifi)
+        self.sw_wifi.connect("notify::active", lambda sw, _p: self.on_link(sw, "wifi"))
         g.add(self.sw_wifi)
+        self.sw_lan = Adw.SwitchRow(title="LAN only")
+        self.sw_lan.add_prefix(Gtk.Image(icon_name="network-wired-symbolic"))
+        self.sw_lan.connect("notify::active", lambda sw, _p: self.on_link(sw, "ethernet"))
+        g.add(self.sw_lan)
+        self.sw_ks = Adw.SwitchRow(title="Kernel kill-switch")
+        self.sw_ks.add_prefix(Gtk.Image(icon_name="security-medium-symbolic"))
+        self.sw_ks.connect("notify::active", self.on_ks)
+        g.add(self.sw_ks)
+        return g
+
+    def build_sessions(self) -> Gtk.Widget:
+        self.g_sessions = Adw.PreferencesGroup(title="Claude sessions")
+        hdr = Gtk.Box(spacing=6)
+        self.b_freeze = Gtk.Button(label="Freeze all", valign=Gtk.Align.CENTER)
+        self.b_freeze.add_css_class("flat")
+        self.b_freeze.connect("clicked", lambda *_: self.toggle_freeze())
+        kill = Gtk.Button(label="Kill all", valign=Gtk.Align.CENTER)
+        kill.add_css_class("flat")
+        kill.add_css_class("error")
+        kill.connect("clicked", lambda *_: self.confirm_kill())
+        hdr.append(self.b_freeze)
+        hdr.append(kill)
+        self.g_sessions.set_header_suffix(hdr)
+        self.session_rows: list = []
+        self.session_key = None
+        self.g_interrupted = Adw.PreferencesGroup(title="Interrupted",
+                                                  description="Killed or crashed while working. Resume reopens the "
+                                                              "conversation in a terminal and tells Claude to carry on.")
+        self.b_resume_all = Gtk.Button(label="Resume all", valign=Gtk.Align.CENTER)
+        self.b_resume_all.add_css_class("flat")
+        self.b_resume_all.connect("clicked", lambda *_: self.act(self.ctl.resume_all))
+        self.g_interrupted.set_header_suffix(self.b_resume_all)
+        self.int_rows: list = []
+        self.int_key = None
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        box.append(self.g_sessions)
+        box.append(self.g_interrupted)
+        return box
+
+    def build_smart(self) -> Gtk.Widget:
+        g = Adw.PreferencesGroup(title="When the route drops")
+        self.row_drop = Adw.ComboRow(title="Action", model=Gtk.StringList.new(
+            ["Freeze, then continue", "Kill, then reopen"]))
+        self.row_drop.add_prefix(Gtk.Image(icon_name="media-playback-pause-symbolic"))
+        self.row_drop.connect("notify::selected", self.on_drop_mode)
+        g.add(self.row_drop)
+        self.row_fmax = Adw.SpinRow.new_with_range(1, 120, 1)
+        self.row_fmax.set_title("Kill after frozen for (minutes)")
+        self.row_fmax.set_subtitle("Then the sessions working on a task reopen when the route is back")
+        self.row_fmax.connect("notify::value", self.on_fmax)
+        g.add(self.row_fmax)
+        self.sw_resume = Adw.SwitchRow(title="Auto-resume", subtitle="Reopen sessions that were killed in the middle "
+                                                                     "of a task and tell Claude to continue")
+        self.sw_resume.add_prefix(Gtk.Image(icon_name="media-playlist-repeat-symbolic"))
+        self.sw_resume.connect("notify::active", lambda sw, _p: self.set_opt(auto_resume=sw.get_active()))
+        g.add(self.sw_resume)
+        self.r_failover = Adw.ExpanderRow(title="Backup profiles",
+                                          subtitle="Tried in order when the pinned profile stays down")
+        self.r_failover.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Add a backup profile")
+        add.add_css_class("flat")
+        add.connect("clicked", lambda *_: self.add_failover())
+        self.r_failover.add_suffix(add)
+        self.fo_rows: list = []
+        self.fo_key = None
+        g.add(self.r_failover)
+        return g
+
+    def build_stability(self) -> Gtk.Widget:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        self.g_stab = Adw.PreferencesGroup(title="Stability", description="Last 24 hours")
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        tiles = Gtk.Box(spacing=8, homogeneous=True)
+        self.st_tiles = {}
+        for key, label in (("up", "Uptime"), ("med", "Median latency"), ("p95", "p95 latency"), ("drops", "Drops")):
+            box, val = stat_tile(label)
+            self.st_tiles[key] = (box, val)
+            tiles.append(box)
+        inner.append(tiles)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=0)
+        card.add_css_class("card")
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                       margin_top=12, margin_bottom=10, margin_start=14, margin_end=14)
+        legend = Gtk.Box(spacing=14)
+        for color, text in (("#2ec27e", "uptime per hour"), ("#3584e4", "latency")):
+            item = Gtk.Box(spacing=6)
+            d = Gtk.Box(valign=Gtk.Align.CENTER)
+            d.add_css_class("legend-dot")
+            prov = Gtk.CssProvider()
+            prov.load_from_string(f"box {{ background: {color}; }}")
+            d.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            item.append(d)
+            lb = Gtk.Label(label=text)
+            lb.add_css_class("axis")
+            item.append(lb)
+            legend.append(item)
+        body.append(legend)
+        self.chart = UptimeChart()
+        body.append(self.chart)
+        axis = Gtk.Box()
+        for text, align, exp in (("24 h ago", Gtk.Align.START, True), ("12 h", Gtk.Align.CENTER, True),
+                                 ("now", Gtk.Align.END, True)):
+            lb = Gtk.Label(label=text, halign=align, hexpand=exp)
+            lb.add_css_class("axis")
+            axis.append(lb)
+        body.append(axis)
+        card.append(body)
+        inner.append(card)
+        self.g_stab.add(inner)
+        outer.append(self.g_stab)
+
+        self.g_profiles = Adw.PreferencesGroup(title="Profiles", description="Uptime of each profile Claude used")
+        self.g_profiles.set_visible(False)
+        outer.append(self.g_profiles)
+        self.stab_rows: list = []
+        self.stab_at = 0.0
+        return outer
+
+    def build_telegram(self) -> Gtk.Widget:
+        g = Adw.PreferencesGroup(title="Telegram",
+                                 description="Your own bot: alerts on your phone and /cl commands. "
+                                             "Create one with @BotFather; the bot stays yours for anything else.")
+        self.tg_badge = badge("not set up")
+        g.set_header_suffix(self.tg_badge)
+
+        self.r_bot = Adw.ExpanderRow(title="Bot", subtitle="Not set up")
+        self.r_bot.add_prefix(Gtk.Image(icon_name="mail-send-symbolic"))
+        self.e_token = Adw.PasswordEntryRow(title="Bot token (from @BotFather)")
+        chk = Gtk.Button(label="Check", valign=Gtk.Align.CENTER)
+        chk.add_css_class("flat")
+        chk.connect("clicked", lambda *_: self.tg_check())
+        self.e_token.add_suffix(chk)
+        self.r_bot.add_row(self.e_token)
+        self.e_chats = Adw.EntryRow(title="Chat IDs (comma separated)")
+        det = Gtk.Button(label="Detect", valign=Gtk.Align.CENTER,
+                         tooltip_text="Send /start to your bot from Telegram, then press this")
+        det.add_css_class("flat")
+        det.connect("clicked", lambda *_: self.tg_detect())
+        self.e_chats.add_suffix(det)
+        self.r_bot.add_row(self.e_chats)
+        self.e_tgproxy = Adw.EntryRow(title="Proxy for Telegram (optional, e.g. http://127.0.0.1:2080)")
+        self.r_bot.add_row(self.e_tgproxy)
+        self.e_forward = Adw.EntryRow(title="Command for other messages (optional, gets $TG_TEXT, $TG_CHAT)")
+        self.r_bot.add_row(self.e_forward)
+        btns = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=8, margin_bottom=8, margin_end=12)
+        self.b_tg_forget = Gtk.Button(label="Remove")
+        self.b_tg_forget.add_css_class("flat")
+        self.b_tg_forget.add_css_class("error")
+        self.b_tg_forget.connect("clicked", lambda *_: self.act(self.ctl.telegram_forget))
+        self.b_tg_test = Gtk.Button(label="Send test")
+        self.b_tg_test.connect("clicked", lambda *_: self.act(self.ctl.telegram_test))
+        save = Gtk.Button(label="Save")
+        save.add_css_class("suggested-action")
+        save.connect("clicked", lambda *_: self.tg_save())
+        for b in (self.b_tg_forget, self.b_tg_test, save):
+            btns.append(b)
+        self.r_bot.add_row(btns)
+        g.add(self.r_bot)
+
+        self.sw_tg = Adw.SwitchRow(title="Alerts", subtitle="Drops, freezes, kills, resumes, failovers, exit country")
+        self.sw_tg.add_prefix(Gtk.Image(icon_name="preferences-system-notifications-symbolic"))
+        self.sw_tg.connect("notify::active", lambda sw, _p: self.tg_switch(alerts=sw.get_active()))
+        g.add(self.sw_tg)
+        self.sw_tglisten = Adw.SwitchRow(title="Answer /cl commands",
+                                         subtitle="Only one program can read a bot's messages: leave this off if "
+                                                  "another one does, and let it call 'claude-lock tg'")
+        self.sw_tglisten.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
+        self.sw_tglisten.connect("notify::active", lambda sw, _p: self.tg_switch(listen=sw.get_active()))
+        g.add(self.sw_tglisten)
+        self.tg_key = None
         return g
 
     def build_profile(self) -> Gtk.Widget:
@@ -359,16 +656,11 @@ class Window(Adw.ApplicationWindow):
         self.r_wifi = StatusRow("Wi-Fi", "network-wireless-signal-excellent-symbolic")
         self.r_throne = StatusRow("Throne", "applications-system-symbolic")
         self.r_watchdog = StatusRow("Watchdog", "security-high-symbolic")
-        for r in (self.r_proxy, self.r_traffic, self.r_lan, self.r_wifi, self.r_throne, self.r_watchdog):
+        self.r_exit = StatusRow("Exit", "mark-location-symbolic")
+        self.r_ks = StatusRow("Kill-switch", "security-medium-symbolic")
+        for r in (self.r_proxy, self.r_traffic, self.r_exit, self.r_ks, self.r_lan, self.r_wifi, self.r_throne,
+                  self.r_watchdog):
             g.add(r)
-        self.r_sessions = Adw.ExpanderRow(title="Claude sessions")
-        self.r_sessions.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
-        kill = Gtk.Button(label="Kill all", valign=Gtk.Align.CENTER)
-        kill.add_css_class("destructive-action")
-        kill.connect("clicked", lambda *_: self.confirm_kill())
-        self.r_sessions.add_suffix(kill)
-        self.session_rows: list = []
-        g.add(self.r_sessions)
         return g
 
     def build_activity(self) -> Gtk.Widget:
@@ -451,19 +743,39 @@ class Window(Adw.ApplicationWindow):
         if s.lock_state == "partial":
             self.sw_lock.set_subtitle("⚠ Partly on. Switch off and on again to repair")
         else:
-            self.sw_lock.set_subtitle("Pin Claude to one Throne profile, block direct access, kill sessions when it drops")
-        self.sw_wifi.set_active(bool(s.wifi_lock))
-        self.sw_wifi.set_sensitive(not busy and (s.rule or bool(s.wifi_lock)))
-        w = s.wifi
-        if s.wifi_lock:
-            other = s.link(s.default_iface)
-            o = "LAN" if other and other.kind == "ethernet" else "Wi-Fi too"
-            self.sw_wifi.set_subtitle(f"Claude → Wi-Fi ({w.name if w and w.connected else 'not connected'})  ·  "
-                                      f"everything else → {o}")
-        elif not s.rule:
-            self.sw_wifi.set_subtitle("Turn the Claude lock on first")
-        else:
-            self.sw_wifi.set_subtitle("Send Claude over any connected Wi-Fi, keep the LAN for downloads and video")
+            self.sw_lock.set_subtitle("Pin Claude to one Throne profile, block direct access, pause sessions when it drops")
+        for sw, kind, idle in ((self.sw_wifi, "wifi", "Claude over Wi-Fi, the LAN for downloads and video"),
+                               (self.sw_lan, "ethernet", "Claude on the cable, everything else over Wi-Fi")):
+            name = "Wi-Fi" if kind == "wifi" else "LAN"
+            mine = bool(s.wifi_lock) and s.link_kind == kind
+            sw.set_active(mine)
+            sw.set_sensitive(not busy and (s.rule or mine) and bool(s.first(kind)))
+            if mine:
+                w = s.wifi
+                other = s.link(s.default_iface)
+                o = ("LAN" if other.kind == "ethernet" else "Wi-Fi") if other and other.iface != s.wifi_lock \
+                    else f"{name} too"
+                sw.set_subtitle(f"Claude → {name} ({w.name if w and w.connected else 'not connected'})  ·  "
+                                f"everything else → {o}")
+            elif not s.first(kind):
+                sw.set_subtitle(f"No {name} card")
+            elif not s.rule:
+                sw.set_subtitle("Turn the Claude lock on first")
+            else:
+                sw.set_subtitle(idle)
+        self.sw_ks.set_active(bool(s.killswitch))
+        self.sw_ks.set_sensitive(not busy)
+        self.sw_ks.set_subtitle("On: the kernel rejects any packet that tries to reach Anthropic directly"
+                                if s.killswitch else "⚠ Missing. Switch it on again to repair"
+                                if s.ks_wanted and s.killswitch is False else
+                                "nftables rule that blocks leaks even if an app ignores the proxy")
+        cfg = self.ctl.cfg
+        self.row_drop.set_selected(0 if cfg.on_drop != "kill" else 1)
+        self.row_fmax.set_value(max(1, cfg.freeze_max // 60))
+        self.row_fmax.set_visible(cfg.on_drop != "kill")
+        self.sw_resume.set_active(cfg.auto_resume)
+        self.render_telegram(s)
+        self.render_failover()
 
         # profile
         if prof:
@@ -478,7 +790,7 @@ class Window(Adw.ApplicationWindow):
                 b.add_css_class("badge")
                 self.prof_badges.append(b)
         if s.wifi_lock and not s.wifi_bound_ok:
-            self.row_sync.set_subtitle("⚠ The Wi-Fi binding is not on this profile. Sync to fix it")
+            self.row_sync.set_subtitle(f"⚠ The {s.link_name} binding is not on this profile. Sync to fix it")
         else:
             self.row_sync.set_subtitle("Picked a profile in Throne's own window? Adopt it here")
         self.row_sync.set_sensitive(s.rule and not busy)
@@ -499,9 +811,21 @@ class Window(Adw.ApplicationWindow):
             if s.wifi_lock:
                 good = set(s.claude_conns) == {s.wifi_lock}
                 self.r_traffic.set("ok" if good else "warn",
-                                   f"{parts}  ·  {'verified: Wi-Fi only' if good else 'not all on Wi-Fi yet'}")
+                                   f"{parts}  ·  {f'verified: {s.link_name} only' if good else f'not all on {s.link_name} yet'}")
             else:
                 self.r_traffic.set("ok", parts)
+        if s.direct:
+            self.r_traffic.set("bad", f"{s.direct} connection(s) reach Anthropic without the proxy!")
+        ex = s.exit or {}
+        if ex.get("ip"):
+            self.r_exit.set("bad" if ex.get("bad") else "ok",
+                            f"{ex.get('country')} · {ex.get('ip')} · Cloudflare {ex.get('colo')} · {ago(ex.get('at', 0))}"
+                            + ("  ·  BLOCKED REGION" if ex.get("bad") else ""))
+        else:
+            self.r_exit.set("off", "Not checked yet (menu → Check exit IP now)")
+        self.r_ks.set("ok" if s.killswitch else "warn" if s.ks_wanted and s.killswitch is False else "off",
+                      "Active: direct packets to Anthropic rejected" if s.killswitch else
+                      "Cannot tell right now" if s.killswitch is None else "Not loaded")
 
         for row, kind in ((self.r_lan, "ethernet"), (self.r_wifi, "wifi")):
             l = next((x for x in s.links if x.kind == kind), None)
@@ -527,22 +851,19 @@ class Window(Adw.ApplicationWindow):
                               ("Running" if s.throne_running else "Stopped") + f" · route profile {s.route_profile}")
         self.r_watchdog.set(*s.watchdog_view(self.ctl.cfg.interval))
 
-        n = len(s.sessions)
-        self.r_sessions.set_subtitle(f"{n} running" if n else "None running")
-        for r in self.session_rows:
-            self.r_sessions.remove(r)
-        self.session_rows = []
-        for ses in s.sessions:
-            r = Adw.ActionRow(title=GLib.markup_escape_text(ses["cwd"]),
-                              subtitle=f"PID {ses['pid']} · started {ago(ses['since'])}")
-            self.r_sessions.add_row(r)
-            self.session_rows.append(r)
+        self.render_sessions(s)
+        if time.time() - self.stab_at > 60:
+            self.stab_at = time.time()
+            threading.Thread(target=self._load_stability, daemon=True).start()
 
         # activity
         for r in self.activity_rows:
             self.g_activity.remove(r)
         self.activity_rows = []
         icons = {"down": "dialog-error-symbolic", "kill": "process-stop-symbolic", "up": "emblem-ok-symbolic",
+                 "freeze": "media-playback-pause-symbolic", "resume": "media-playback-start-symbolic",
+                 "failover": "network-vpn-symbolic", "exit": "mark-location-symbolic", "link": "network-wired-symbolic",
+                 "telegram": "mail-send-symbolic",
                  "lock": "system-lock-screen-symbolic", "unlock": "changes-allow-symbolic",
                  "wifi": "network-wireless-symbolic", "profile": "network-vpn-symbolic",
                  "sync": "emblem-synchronizing-symbolic", "throne": "view-refresh-symbolic"}
@@ -566,6 +887,254 @@ class Window(Adw.ApplicationWindow):
             self.banner.set_revealed(True)
         elif not self.acting:
             self.banner.set_revealed(False)
+
+    def render_sessions(self, s: Snapshot):
+        key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt) for x in s.sessions]
+        frozen = any(x.frozen for x in s.sessions)
+        self.b_freeze.set_label("Unfreeze all" if frozen else "Freeze all")
+        self.b_freeze.set_sensitive(bool(s.sessions))
+        n = len(s.sessions)
+        self.g_sessions.set_description(f"{n} running" if n else "None running")
+        if key != self.session_key:
+            self.session_key = key
+            for r in self.session_rows:
+                self.g_sessions.remove(r)
+            self.session_rows = []
+            for x in s.sessions:
+                r = Adw.ExpanderRow(title=GLib.markup_escape_text(x.label),
+                                    subtitle=GLib.markup_escape_text(f"{x.short_cwd} · {x.where}"))
+                r.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic" if x.where == "terminal"
+                                       else "text-editor-symbolic"))
+                r.add_suffix(badge("frozen", "blue") if x.frozen else badge("working", "amber")
+                             if x.status == "busy" else badge("idle", "green") if x.status == "idle" else badge("?"))
+                det = [("Folder", x.short_cwd), ("Where", f"{x.where} · PID {x.pid}"),
+                       ("Session", x.id or "—"), ("Started", ago(x.started) if x.started else "—")]
+                if x.model:
+                    det.append(("Model", x.model))
+                if x.context:
+                    det.append(("Context", f"{tok(x.context)} tokens now · {tok(x.tokens_out)} written so far"))
+                for k, v in det:
+                    rr = Adw.ActionRow(title=k, subtitle=GLib.markup_escape_text(v))
+                    rr.add_css_class("property")
+                    r.add_row(rr)
+                if x.last_prompt:
+                    rr = Adw.ActionRow(title="Last prompt", subtitle=GLib.markup_escape_text(x.last_prompt),
+                                       subtitle_lines=3)
+                    rr.add_css_class("property")
+                    r.add_row(rr)
+                acts = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=6, margin_bottom=6, margin_end=12)
+                op = Gtk.Button(label="Open folder")
+                op.connect("clicked", lambda _b, c=x.cwd: Gio.AppInfo.launch_default_for_uri(
+                    Gio.File.new_for_path(c).get_uri(), None))
+                kl = Gtk.Button(label="Kill")
+                kl.add_css_class("destructive-action")
+                kl.connect("clicked", lambda _b, pid=x.pid: self.act(self.ctl.kill_session, pid))
+                acts.append(op)
+                acts.append(kl)
+                r.add_row(acts)
+                self.g_sessions.add(r)
+                self.session_rows.append(r)
+
+        rest = s.interrupted + [{"id": o.id, "label": o.label, "cwd": o.cwd, "why": "died while working",
+                                 "killed": o.updated, "working": True} for o in s.orphans]
+        ikey = [(d["id"], d.get("killed")) for d in rest]
+        self.g_interrupted.set_visible(bool(rest))
+        self.b_resume_all.set_visible(len(rest) > 1)
+        if ikey != self.int_key:
+            self.int_key = ikey
+            for r in self.int_rows:
+                self.g_interrupted.remove(r)
+            self.int_rows = []
+            for d in rest:
+                sub = f"{d.get('cwd', '').replace(os.path.expanduser('~'), '~', 1)} · {d.get('why', '')} · {ago(d.get('killed', 0))}"
+                r = Adw.ActionRow(title=GLib.markup_escape_text(d.get("label") or d["id"][:8]),
+                                  subtitle=GLib.markup_escape_text(sub))
+                r.add_prefix(Gtk.Image(icon_name="media-playback-pause-symbolic"))
+                if d.get("working"):
+                    r.add_suffix(badge("mid-task", "amber"))
+                if d.get("auto"):
+                    r.add_suffix(badge("auto", "blue"))
+                b = Gtk.Button(label="Resume", valign=Gtk.Align.CENTER)
+                b.add_css_class("suggested-action")
+                b.connect("clicked", lambda _b, sid=d["id"]: self.act(self.ctl.resume_session, sid))
+                r.add_suffix(b)
+                self.g_interrupted.add(r)
+                self.int_rows.append(r)
+
+    def render_failover(self):
+        cfg = self.ctl.cfg
+        key = (tuple(cfg.failover_profiles), cfg.failover_after)
+        if key == self.fo_key:
+            return
+        self.fo_key = key
+        for r in self.fo_rows:
+            self.r_failover.remove(r)
+        self.fo_rows = []
+        names = {p.id: p for p in self.ctl.throne.profiles()}
+        lst = cfg.failover_profiles
+        self.r_failover.set_subtitle(f"{len(lst)} backup(s), switch after {cfg.failover_after} s down" if lst
+                                     else "None. Add profiles to try when the pinned one stays down")
+        for i, pid in enumerate(lst):
+            p = names.get(pid)
+            r = Adw.ActionRow(title=GLib.markup_escape_text(f"{i + 1}. {p.name if p else pid}"),
+                              subtitle=GLib.markup_escape_text(f"{p.proto} · {p.server}" if p else "missing in Throne"))
+            b = Gtk.Button(icon_name="list-remove-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove")
+            b.add_css_class("flat")
+            b.connect("clicked", lambda _b, pid=pid: self.set_opt(
+                failover_profiles=[x for x in self.ctl.cfg.failover_profiles if x != pid]))
+            r.add_suffix(b)
+            self.r_failover.add_row(r)
+            self.fo_rows.append(r)
+
+    def _load_stability(self):
+        h = self.ctl.history(24)
+        hours = self.ctl.hourly(h, 24)
+        per = self.ctl.per_profile(h) if h else []
+        drops = sum(1 for e in events(500) if e["kind"] == "down" and time.time() - e["t"] < 86400)
+        GLib.idle_add(self._show_stability, h, hours, per, drops)
+
+    def _tile(self, key: str, text: str, level: str = "") -> None:
+        box, val = self.st_tiles[key]
+        val.set_label(text)
+        for c in ("ok", "warn", "bad"):
+            box.remove_css_class(c)
+        if level:
+            box.add_css_class(level)
+
+    def _show_stability(self, h, hours, per, drops):
+        self.chart.set(hours)
+        for r in self.stab_rows:
+            self.g_profiles.remove(r)
+        self.stab_rows = []
+        if not h:
+            self.g_stab.set_description("No history yet: the watchdog records one line per minute")
+            for k in self.st_tiles:
+                self._tile(k, "—")
+            self.g_profiles.set_visible(False)
+            return False
+        ok = sum(d["ok"] for d in h)
+        fail = sum(d["fail"] for d in h)
+        up = ok / max(1, ok + fail)
+        ms = sorted(d["ms"] for d in h if d.get("ms"))
+        covered = sum(1 for b in hours if b["up"] is not None)
+        self.g_stab.set_description(f"Last 24 hours · {covered} h with data · hover a bar for details")
+        self._tile("up", f"{100 * up:.2f}%" if up < 1 else "100%", "ok" if up >= 0.99 else "warn" if up >= 0.9 else "bad")
+        if ms:
+            self._tile("med", f"{ms[len(ms) // 2]} ms")
+            p95 = ms[min(len(ms) - 1, int(len(ms) * .95))]
+            self._tile("p95", f"{p95} ms", "ok" if p95 < 1000 else "warn" if p95 < 2500 else "bad")
+        self._tile("drops", str(drops), "ok" if not drops else "warn" if drops < 3 else "bad")
+        self.g_profiles.set_visible(bool(per))
+        cur = self.snap.profile.id if self.snap and self.snap.profile else None
+        for x in per[:6]:
+            r = Adw.ActionRow(title=GLib.markup_escape_text(x["name"]),
+                              subtitle=f"{x['checks']} checks" + (f" · {round(x['ms'])} ms average" if x["ms"] else ""))
+            r.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
+            if x["id"] == cur:
+                r.add_suffix(badge("in use", "blue"))
+            pu = x["up"]
+            r.add_suffix(badge(f"{100 * pu:.2f}%" if pu < 1 else "100%",
+                               "green" if pu >= 0.99 else "amber" if pu >= 0.9 else "red"))
+            self.g_profiles.add(r)
+            self.stab_rows.append(r)
+        return False
+
+    # ---------- Telegram ----------
+    def render_telegram(self, s: Snapshot):
+        t = s.telegram or {}
+        key = (t.get("token"), tuple(t.get("chats", [])), t.get("forward"), t.get("proxy"))
+        if key != self.tg_key:           # refill the fields only when the saved values changed
+            self.tg_key = key
+            self.e_token.set_text("")
+            self.e_chats.set_text(", ".join(t.get("chats", [])))
+            self.e_forward.set_text(t.get("forward", ""))
+            self.e_tgproxy.set_text(t.get("proxy", ""))
+        self.e_token.set_title("Bot token (from @BotFather)" + (f"  ·  saved: {t['token']}" if t.get("token") else ""))
+        setup = t.get("has_token") and t.get("chats")
+        bits = []
+        if t.get("bot"):
+            bits.append("@" + t["bot"])
+        if t.get("chats"):
+            bits.append(f"{len(t['chats'])} chat(s)")
+        self.r_bot.set_subtitle(GLib.markup_escape_text(" · ".join(bits) if bits else
+                                                        "Not set up: paste the token from @BotFather"))
+        self.b_tg_forget.set_visible(bool(t.get("has_token")))
+        self.b_tg_test.set_sensitive(bool(setup))
+        self.sw_tg.set_active(bool(t.get("alerts")))
+        self.sw_tg.set_sensitive(bool(setup))
+        self.sw_tglisten.set_active(bool(t.get("listen")))
+        self.sw_tglisten.set_sensitive(bool(setup))
+        for c in ("green", "amber", "red", "blue"):
+            self.tg_badge.remove_css_class(c)
+        if t.get("error"):
+            self.tg_badge.set_label("error")
+            self.tg_badge.add_css_class("red")
+            self.sw_tglisten.set_subtitle("✗ " + t["error"])
+        else:
+            self.sw_tglisten.set_subtitle("Only one program can read a bot's messages: leave this off if another "
+                                          "one does, and let it call 'claude-lock tg'")
+            if not setup:
+                self.tg_badge.set_label("not set up")
+            elif t.get("listening"):
+                self.tg_badge.set_label("listening")
+                self.tg_badge.add_css_class("green")
+            elif t.get("alerts"):
+                self.tg_badge.set_label("alerts on")
+                self.tg_badge.add_css_class("blue")
+            else:
+                self.tg_badge.set_label("off")
+
+    def _chat_list(self) -> list[str]:
+        return [c.strip() for c in self.e_chats.get_text().replace(" ", ",").split(",") if c.strip()]
+
+    def tg_save(self):
+        tok = self.e_token.get_text().strip() or None
+        self.act(lambda progress: self.ctl.telegram_setup(
+            tok, self._chat_list(), None, None, self.e_forward.get_text(), self.e_tgproxy.get_text(), progress=progress))
+
+    def tg_switch(self, **kw):
+        if self.updating:
+            return
+        t = (self.snap.telegram if self.snap else {}) or {}
+        if all(bool(t.get(k)) == v for k, v in kw.items()):
+            return
+        self.act(lambda progress: self.ctl.telegram_setup(**kw, progress=progress))
+
+    def tg_check(self):
+        tok = self.e_token.get_text().strip()
+        if not tok:
+            self.toast("Paste the token first (or Save to keep the current one)")
+            return
+
+        def work():
+            try:
+                msg = f"✓ Token works: @{self.ctl.telegram_check(tok)}. Now send /start to it and press Detect"
+            except OpError as e:
+                msg = f"✗ {e}"
+            GLib.idle_add(self.toast, msg, 7)
+        threading.Thread(target=work, daemon=True).start()
+
+    def tg_detect(self):
+        tok = self.e_token.get_text().strip() or None
+
+        def work():
+            try:
+                found = self.ctl.telegram_detect(tok)
+            except OpError as e:
+                GLib.idle_add(self.toast, f"✗ {e}", 7)
+                return
+            GLib.idle_add(done, found)
+
+        def done(found):
+            if not found:
+                self.toast("Nobody wrote to the bot yet: send it /start from Telegram, then press Detect again", 8)
+                return False
+            have = self._chat_list()
+            add = [f["id"] for f in found if f["id"] not in have]
+            self.e_chats.set_text(", ".join(have + add))
+            self.toast("Found " + ", ".join(f"{f['name'] or f['id']}" for f in found) + ". Press Save", 7)
+            return False
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- actions ----------
     def toast(self, msg: str, timeout: int = 4):
@@ -611,19 +1180,66 @@ class Window(Adw.ApplicationWindow):
             return
         self.act(self.ctl.lock_on if want else self.ctl.lock_off)
 
-    def on_wifi(self, sw, _p):
+    def _undo(self, sw, value: bool):
+        self.updating = True
+        sw.set_active(value)
+        self.updating = False
+
+    def on_link(self, sw, kind: str):
         if self.updating or not self.snap:
             return
         want = sw.get_active()
-        if want == bool(self.snap.wifi_lock):
+        mine = bool(self.snap.wifi_lock) and self.snap.link_kind == kind
+        if want == mine:
             return
-        if want and not self.snap.wifi:
-            self.toast("No Wi-Fi card found")
-            self.updating = True
-            sw.set_active(False)
-            self.updating = False
+        if want and not self.snap.first(kind):
+            self.toast(f"No {'Wi-Fi' if kind == 'wifi' else 'LAN'} card found")
+            return self._undo(sw, False)
+        self.act(self.ctl.link_on, kind) if want else self.act(self.ctl.link_off)
+
+    def on_ks(self, sw, _p):
+        if self.updating or not self.snap:
             return
-        self.act(self.ctl.wifi_on if want else self.ctl.wifi_off)
+        want = sw.get_active()
+        if want == bool(self.snap.killswitch):
+            return
+        self.act(self.ctl.killswitch_on if want else self.ctl.killswitch_off)
+
+    def set_opt(self, **kw):
+        if self.updating:
+            return
+        if all(getattr(self.ctl.cfg, k) == v for k, v in kw.items()):
+            return
+        self.act(self.ctl.set_option, **kw)
+
+    def on_drop_mode(self, row, _p):
+        self.set_opt(on_drop="kill" if row.get_selected() == 1 else "freeze")
+
+    def on_fmax(self, row, _p):
+        self.set_opt(freeze_max=int(row.get_value()) * 60)
+
+    def add_failover(self):
+        cur = self.snap.profile.id if self.snap and self.snap.profile else -1
+
+        def picked(p):
+            lst = self.ctl.cfg.failover_profiles
+            if p.id == cur or p.id in lst:
+                self.toast(f"{p.name} is already in the list" if p.id in lst else "That is the pinned profile")
+                return
+            self.set_opt(failover_profiles=lst + [p.id])
+        ProfileDialog(self.ctl, cur, picked).present(self)
+
+    def toggle_freeze(self):
+        if self.snap and any(x.frozen for x in self.snap.sessions):
+            self.act(self.ctl.thaw_sessions)
+        else:
+            self.act(self.ctl.freeze_sessions)
+
+    def check_exit(self, progress=None):
+        d = self.ctl.check_exit()
+        if not d.get("ok"):
+            raise OpError(f"Exit check failed: {d.get('error')}")
+        return f"Claude comes out in {d['country']} ({d['ip']})" + (" — a blocked region!" if d["bad"] else "")
 
     def pick_profile(self):
         if self.acting:
@@ -654,7 +1270,7 @@ class Window(Adw.ApplicationWindow):
             self.toast("No Claude sessions running")
             return
         dlg = Adw.AlertDialog(heading=f"Kill {n} Claude session{'s' if n != 1 else ''}?",
-                              body="Unsaved conversations in them end immediately.")
+                              body="They stop immediately. They stay in the Interrupted list so you can resume them.")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("kill", "Kill all")
         dlg.set_response_appearance("kill", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -662,11 +1278,7 @@ class Window(Adw.ApplicationWindow):
         dlg.present(self)
 
     def _kill(self):
-        def work():
-            msg = self.ctl.kill_sessions()
-            GLib.idle_add(self.toast, msg)
-            self.poll_now()
-        threading.Thread(target=work, daemon=True).start()
+        self.act(self.ctl.kill_sessions)
 
     def open_config(self):
         Gio.AppInfo.launch_default_for_uri(CONFIG_FILE.as_uri(), None)
@@ -692,7 +1304,8 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        flags = Gio.ApplicationFlags.NON_UNIQUE if os.environ.get("CLAUDE_LOCK_SHOT") else Gio.ApplicationFlags.DEFAULT_FLAGS
+        super().__init__(application_id=APP_ID, flags=flags)
         self.connect("activate", self.on_activate)
 
     def on_activate(self, app):
@@ -714,10 +1327,13 @@ class App(Adw.Application):
         shot = os.environ.get("CLAUDE_LOCK_SHOT")      # dev aid: save the window as PNG, then quit
         if shot:
             def save():
+                if os.environ.get("CLAUDE_LOCK_SHOT_EXPAND"):
+                    win.r_bot.set_expanded(True)
                 if os.environ.get("CLAUDE_LOCK_SHOT_SCROLL"):
                     adj = win.scroller.get_vadjustment()
-                    adj.set_value(adj.get_upper())
-                    win.r_sessions.set_expanded(True)
+                    frac = float(os.environ["CLAUDE_LOCK_SHOT_SCROLL"])
+                    frac = 1.0 if frac == 1 else frac
+                    adj.set_value((adj.get_upper() - adj.get_page_size()) * frac)
                     GLib.timeout_add(600, save2)
                     return False
                 return save2()
