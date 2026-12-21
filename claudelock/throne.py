@@ -189,10 +189,10 @@ class Throne:
 
     def stop(self) -> None:
         system.run(["pkill", "-TERM", "-x", "Throne"], 5)
-        for _ in range(24):
+        for _ in range(40):
             if not self.running() and not self.core_running():
                 return
-            time.sleep(0.5)
+            time.sleep(0.25)
         system.run(["pkill", "-KILL", "-x", "Throne"], 5)
         if self.core_running():
             system.sudo(["pkill", "-KILL", "-x", "ThroneCore"])
@@ -208,8 +208,8 @@ class Throne:
         env.pop("CLAUDE_LOCK_GUI", None)
         subprocess.Popen([str(exe), "-appdata"], cwd=self.cfg.throne_dir, env=env, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(40):
+        for _ in range(160):
             if system.port_listening(self.cfg.proxy_port):
                 return
-            time.sleep(1)
+            time.sleep(0.25)
         raise OpError(f"Throne started but port {self.cfg.proxy_port} did not open within 40 s")

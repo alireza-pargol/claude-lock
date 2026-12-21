@@ -183,6 +183,46 @@ ok(hosts.read_text() == "127.0.0.1 localhost\n", "off: hosts file exactly restor
 ok(all(r[0] != "kill" for r in calls), "never killed anything")
 ok(not core.REROUTE.exists(), "off: no route metric left changed")
 
+print("background actions: result file, cancel puts Throne back, settings saved")
+c.lock_on(log)
+oid = "t1"
+core.OPS_DIR.mkdir(parents=True, exist_ok=True)
+c.run_op(oid, {"name": "set_option", "kwargs": {"failover_profiles": [xray.id, box.id], "failover_after": 45}})
+r = c.op_result(oid)
+ok(r["ok"] and r["state"] == "done", f"set_option ran in the background path: {r['msg']}")
+ok(config.load().failover_profiles == [xray.id, box.id], "backup profiles really saved to config.toml")
+c.run_op("t2", {"name": "no_such_thing"})
+ok(not c.op_result("t2")["ok"], "unknown actions are refused")
+
+orig_stop = throne.Throne.stop
+
+
+def stop_then_cancel(self):
+    orig_stop(self)
+    raise core.Cancelled("Cancelled")            # the Cancel button lands while Throne is down
+
+
+throne.Throne.stop = stop_then_cancel
+c.run_op("t3", {"name": "link_on", "args": ["wifi"]})
+throne.Throne.stop = orig_stop
+r = c.op_result("t3")
+ok(r.get("cancelled") and not r["ok"], "cancel is reported as cancelled")
+ok(running["v"], "Throne was started again after the cancel")
+ok(not core.MAINTENANCE.exists() and not core.OP_STATE.exists(), "no maintenance flag or busy state left behind")
+calls_before = sum(1 for x in calls if x == ("throne", "stop"))
+c.link_on("wifi", log)
+c.link_on("wifi", log)
+ok(sum(1 for x in calls if x == ("throne", "stop")) - calls_before == 1, "a second identical link lock does not restart Throne")
+c.link_off(log)
+calls_before = sum(1 for x in calls if x == ("throne", "stop"))
+c.link_off(log)
+ok(sum(1 for x in calls if x == ("throne", "stop")) == calls_before, "releasing an unset link lock does not restart Throne")
+s = c.snapshot()
+core.OP_STATE.write_text(json.dumps({"op": "x", "msg": "busy", "pid": os.getpid(), "started": __import__("time").time()}))
+ok(c.snapshot().health[0] != "busy", "a running action no longer hides the real status")
+core.OP_STATE.unlink()
+c.lock_off(log)
+
 print("transcripts: is a session in the middle of a task?")
 proj = TMP / "claude" / "projects" / "-work"
 proj.mkdir(parents=True)

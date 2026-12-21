@@ -4,7 +4,10 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import secrets
 import shutil
+import signal
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -27,6 +30,24 @@ KIND_NAME = {"wifi": "Wi-Fi", "ethernet": "LAN"}
 MAINTENANCE = STATE_DIR / "maintenance"        # watchdog holds fire while this is fresh
 OP_STATE = STATE_DIR / "op.json"               # the action running right now, for every UI
 OP_LOCK = STATE_DIR / "op.lock"
+OPS_DIR = STATE_DIR / "ops"                     # one result file per background action
+# actions the UIs may start in the background (claude-lock op …)
+OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitch_off", "set_profile", "sync",
+       "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
+       "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
+       "resume_all", "check_exit_msg"}
+
+
+THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
+              "killswitch_on", "killswitch_off"}
+
+
+class Cancelled(OpError):
+    """The action was cancelled (Cancel button, or a newer action replaced it)."""
+
+
+def _on_term(*_a):
+    raise Cancelled("Cancelled")
 EVENTS = STATE_DIR / "events.jsonl"
 WATCHDOG_STATE = STATE_DIR / "watchdog.json"
 SERVICE_FILE = Path.home() / ".config/systemd/user/claude-lock.service"
@@ -156,8 +177,6 @@ class Snapshot:
     @property
     def health(self) -> tuple[str, str, str]:
         """(level, title, detail) for the big status line. level: ok|warn|bad|off|busy"""
-        if self.busy:
-            return "busy", "Working…", self.busy.get("msg", "")
         if not self.throne_installed:
             return "off", "Throne not found", "Install Throne or set throne_db in the config"
         if self.lock_state == "off":
@@ -211,6 +230,11 @@ def snapshot_json(s: Snapshot) -> dict:
     }
 
 
+def _main_thread() -> bool:
+    import threading
+    return threading.current_thread() is threading.main_thread()
+
+
 def _op_busy() -> dict | None:
     try:
         d = json.loads(OP_STATE.read_text())
@@ -225,6 +249,7 @@ class Controller:
     def __init__(self, cfg: Config | None = None):
         self.cfg = cfg or config.load()
         self.throne = Throne(self.cfg)
+        self.wait_lock = False
         STATE_DIR.mkdir(parents=True, exist_ok=True)
 
     # ---------- reading ----------
@@ -311,12 +336,18 @@ class Controller:
     def _op(self, name: str, progress: Progress):
         OP_LOCK.touch()
         fd = os.open(OP_LOCK, os.O_RDWR)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd)
-            b = _op_busy()
-            raise OpError(f"Another action is running: {b['msg'] if b else 'please wait'}")
+        deadline = time.time() + (40 if self.wait_lock else 0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() >= deadline:
+                    os.close(fd)
+                    b = _op_busy()
+                    raise OpError(f"Another action is running: {b['msg'] if b else 'please wait'}")
+                progress("Waiting for the previous action to stop…")
+                time.sleep(0.3)
 
         def report(msg: str) -> None:
             OP_STATE.write_text(json.dumps({"op": name, "msg": msg, "pid": os.getpid(), "started": time.time()}))
@@ -332,20 +363,34 @@ class Controller:
             os.close(fd)
 
     def _throne_cycle(self, report: Progress, tag: str, change: Callable[[], None]) -> None:
-        """Stop Throne, change its database, start it again; the watchdog holds fire meanwhile."""
+        """Stop Throne, change its database, start it again; the watchdog holds fire meanwhile.
+        Whatever happens (error, Cancel), Throne is running again afterwards."""
         if not self.throne.installed:
             raise OpError("Throne is not installed")
         MAINTENANCE.write_text(str(time.time()))
         self.throne.backup(tag, STATE_DIR)
-        if self.throne.running():
-            report("Stopping Throne…")
-            self.throne.stop()
-        report("Updating Throne's settings…")
-        change()
-        report("Starting Throne…")
-        self.throne.start()
-        report("Waiting for the proxy…")
-        self._wait_proxy(30)
+        stopped = False
+        try:
+            if self.throne.running():
+                report("Stopping Throne…")
+                stopped = True
+                self.throne.stop()
+            report("Updating Throne's settings…")
+            change()
+            report("Starting Throne…")
+            self.throne.start()
+            stopped = False
+        finally:
+            if stopped and not self.throne.running():
+                old = signal.signal(signal.SIGTERM, signal.SIG_IGN) if _main_thread() else None
+                try:
+                    report("Starting Throne again…")
+                    self.throne.start()
+                except Exception:
+                    pass
+                finally:
+                    if old is not None:
+                        signal.signal(signal.SIGTERM, old)
 
     def _wait_proxy(self, seconds: int) -> bool:
         end = time.time() + seconds
@@ -398,7 +443,7 @@ class Controller:
                 report("Adding the kernel kill-switch (nftables)…")
                 system.killswitch_apply(cfg.block_ranges)
             report("Checking the proxy…")
-            if not self._wait_proxy(30):
+            if not self._wait_proxy(20):
                 raise OpError("The proxy does not work yet, so the watchdog was not started. "
                               "Fix the profile in Throne, then turn the lock on again.")
             report("Starting the watchdog…")
@@ -448,7 +493,9 @@ class Controller:
                 raise OpError(f"No {name} card found")
             pid = self.pinned_id()
             self._restore_routes(report)
-            self._throne_cycle(report, kind, lambda: self.throne.bind(pid, iface))
+            p = self.throne.profile(pid)
+            if not p or p.bound != iface or any(x.bound for x in self.throne.profiles() if x.id != pid):
+                self._throne_cycle(report, kind, lambda: self.throne.bind(pid, iface))
             LINK_STATE.write_text(json.dumps({"iface": iface, "kind": kind}))
             WIFI_STATE.unlink(missing_ok=True)
             rest = self._reroute(iface, report) if self.cfg.reroute_rest else ""
@@ -458,7 +505,8 @@ class Controller:
 
     def link_off(self, progress: Progress = _noop) -> str:
         with self._op("Releasing the link lock", progress) as report:
-            self._throne_cycle(report, "link-off", lambda: self.throne.bind(None))
+            if any(p.bound for p in self.throne.profiles()):
+                self._throne_cycle(report, "link-off", lambda: self.throne.bind(None))
             LINK_STATE.unlink(missing_ok=True)
             WIFI_STATE.unlink(missing_ok=True)
             self._restore_routes(report)
@@ -505,6 +553,81 @@ class Controller:
             event("link", f"Could not restore the route metric: {e}")
             return
         REROUTE.unlink(missing_ok=True)
+
+    # ---------- background actions (the UIs never wait) ----------
+    def start_op(self, name: str, args: list | tuple = (), kwargs: dict | None = None,
+                 new_session: bool = True) -> str:
+        """Run an action as its own process and return its id at once. A newer Throne action
+        cancels the running one (the latest wish wins). The process outlives the window."""
+        if name not in OPS:
+            raise OpError(f"Unknown action {name}")
+        OPS_DIR.mkdir(parents=True, exist_ok=True)
+        for f in OPS_DIR.glob("*.json"):              # tidy: results older than a day
+            try:
+                if time.time() - f.stat().st_mtime > 86400:
+                    f.unlink()
+            except OSError:
+                pass
+        oid = f"{int(time.time() * 1000)}-{secrets.token_hex(3)}"
+        (OPS_DIR / f"{oid}.json").write_text(json.dumps({"state": "running", "name": name, "at": time.time()}))
+        mine = Path(sys.executable).with_name("claude-lock")
+        exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
+        spec = json.dumps({"name": name, "args": list(args), "kwargs": kwargs or {}})
+        log = open(STATE_DIR / "ops.log", "a")
+        subprocess.Popen([exe, "op", oid, spec], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         start_new_session=new_session, close_fds=True)
+        log.close()
+        return oid
+
+    @staticmethod
+    def op_result(oid: str) -> dict | None:
+        try:
+            return json.loads((OPS_DIR / f"{oid}.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def cancel_op() -> bool:
+        """Stop the running Throne action; it puts Throne back up before it exits."""
+        b = _op_busy()
+        if not b:
+            return False
+        try:
+            os.kill(b["pid"], signal.SIGTERM)
+            return True
+        except OSError:
+            return False
+
+    def run_op(self, oid: str, spec: dict) -> None:
+        """The body of `claude-lock op`: run one action, write its result for the UI."""
+        signal.signal(signal.SIGTERM, _on_term)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)          # closing the terminal must not cut it short
+        self.wait_lock = True
+        out = OPS_DIR / f"{oid}.json"
+        name = spec["name"]
+        if name in THRONE_OPS and _op_busy():
+            self.cancel_op()                                  # a newer wish replaces the running one
+        res = {"state": "done", "name": name, "ok": False, "msg": ""}
+        try:
+            if name not in OPS:
+                raise OpError(f"Unknown action {name}")
+            res["msg"] = str(getattr(self, name)(*spec.get("args", []), **spec.get("kwargs", {})))
+            res["ok"] = True
+        except Cancelled:
+            res["msg"] = "Cancelled"
+            res["cancelled"] = True
+        except OpError as e:
+            res["msg"] = str(e)
+        except Exception as e:
+            res["msg"] = f"Unexpected error: {e}"
+        res["at"] = time.time()
+        out.write_text(json.dumps(res))
+
+    def check_exit_msg(self, progress: Progress = _noop) -> str:
+        d = self.check_exit()
+        if not d.get("ok"):
+            raise OpError(f"Exit check failed: {d.get('error')}")
+        return f"Claude comes out in {d['country']} ({d['ip']})" + (" — a blocked region!" if d.get("bad") else "")
 
     # ---------- settings the watchdog uses ----------
     def set_option(self, progress: Progress = _noop, **kw) -> str:

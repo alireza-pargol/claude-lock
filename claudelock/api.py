@@ -160,7 +160,7 @@ def make_handler(ctl, fails: _Fails):
         "thaw": lambda a: ctl.thaw_sessions(),
         "kill": lambda a: ctl.kill_session(int(a["pid"])) if a.get("pid") else ctl.kill_sessions(),
         "resume": lambda a: ctl.resume_session(a["id"]) if a.get("id") else ctl.resume_all(),
-        "exit": lambda a: _exit_msg(ctl.check_exit()),
+        "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "sync": lambda a: ctl.sync(),
         "restart-throne": lambda a: ctl.restart_throne(),

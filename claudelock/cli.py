@@ -243,6 +243,9 @@ def main(argv=None) -> None:
     ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair"])
     ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id")
     sub.add_parser("serve", help=argparse.SUPPRESS)
+    op = sub.add_parser("op", help=argparse.SUPPRESS)          # a background action started by a UI
+    op.add_argument("oid")
+    op.add_argument("spec")
     up = sub.add_parser("update", help="update this computer from GitHub (git pull + install)")
     up.add_argument("--check", action="store_true", help="only say whether a newer release exists")          # the API, run by claude-lock-api.service            # the listener, run by claude-lock-bot.service
     tgc = sub.add_parser("tg", help=argparse.SUPPRESS)          # bot bridge: plain-text answer
@@ -428,6 +431,8 @@ def main(argv=None) -> None:
         p()
     elif a.cmd == "update":
         sys.exit(do_update(a.check))
+    elif a.cmd == "op":
+        c.run_op(a.oid, json.loads(a.spec))
     elif a.cmd == "serve":
         from .api import serve
         serve(c)

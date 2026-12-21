@@ -14,6 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import __version__  # noqa: E402
+from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
@@ -356,7 +357,9 @@ class Window(Adw.ApplicationWindow):
         self.ctl = Controller()
         self.snap: Snapshot | None = None
         self.updating = False
-        self.acting = False
+        self.pending: dict = {}        # background action id → the switch values it is bringing about
+        self.intent: dict = {}         # what the user asked for while it runs (shown at once)
+        self.watching = False
         self.last_poll = 0.0
 
         self.toasts = Adw.ToastOverlay()
@@ -377,13 +380,14 @@ class Window(Adw.ApplicationWindow):
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True))
         tv.add_top_bar(hb)
 
-        self.banner = Adw.Banner(revealed=False)
+        self.banner = Adw.Banner(revealed=False, button_label="Cancel")
+        self.banner.connect("button-clicked", self.cancel)
         tv.add_top_bar(self.banner)
 
         for name, cb in (("restart-throne", lambda *_: self.act(self.ctl.restart_throne)),
                          ("sync", lambda *_: self.act(self.ctl.sync)),
                          ("config", lambda *_: self.open_config()),
-                         ("exit", lambda *_: self.act(self.check_exit)),
+                         ("exit", lambda *_: self.act(self.ctl.check_exit_msg)),
                          ("journal", lambda *_: self.open_journal()),
                          ("about", lambda *_: self.about())):
             a = Gio.SimpleAction.new(name, None)
@@ -628,7 +632,7 @@ class Window(Adw.ApplicationWindow):
     def on_phone(self, sw, _p):
         if self.updating:
             return
-        self.act(lambda progress: self.ctl.phone_enable(sw.get_active(), progress))
+        self.act(self.ctl.phone_enable, sw.get_active())
 
     def pair_dialog(self):
         dlg = Adw.Dialog(title="Pair a phone", content_width=420)
@@ -786,8 +790,7 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=self._poll, daemon=True).start()
 
     def _tick(self):
-        if not self.acting:
-            self.poll_now()
+        self.poll_now()
         return True
 
     def _poll(self):
@@ -815,8 +818,6 @@ class Window(Adw.ApplicationWindow):
 
     def _render(self, s: Snapshot):
         level, title, detail = s.health
-        if self.acting:
-            level, title = "busy", "Working…"
         for c in ("ok", "bad", "warn", "busy", "off"):
             self.hero.remove_css_class(c)
         self.hero.add_css_class(level)
@@ -850,9 +851,11 @@ class Window(Adw.ApplicationWindow):
         self.spark.push(s.proxy.ms if s.proxy and s.proxy.ok else None)
 
         # protection
-        busy = self.acting or bool(s.busy)
-        self.sw_lock.set_active(s.lock_state != "off")
-        self.sw_lock.set_sensitive(not busy and s.throne_installed)
+        it = self.intent
+        lock_on = it.get("lock", s.lock_state != "off")
+        self.sw_lock.set_active(lock_on)
+        self.sw_lock.set_sensitive(s.throne_installed)
+        link = it.get("link", s.link_kind if s.wifi_lock else None)
         if s.lock_state == "partial":
             self.sw_lock.set_subtitle("⚠ Partly on. Switch off and on again to repair")
         else:
@@ -860,9 +863,9 @@ class Window(Adw.ApplicationWindow):
         for sw, kind, idle in ((self.sw_wifi, "wifi", "Claude over Wi-Fi, the LAN for downloads and video"),
                                (self.sw_lan, "ethernet", "Claude on the cable, everything else over Wi-Fi")):
             name = "Wi-Fi" if kind == "wifi" else "LAN"
-            mine = bool(s.wifi_lock) and s.link_kind == kind
+            mine = link == kind
             sw.set_active(mine)
-            sw.set_sensitive(not busy and (s.rule or mine) and bool(s.first(kind)))
+            sw.set_sensitive((lock_on or mine) and bool(s.first(kind)))
             if mine:
                 w = s.wifi
                 other = s.link(s.default_iface)
@@ -876,8 +879,7 @@ class Window(Adw.ApplicationWindow):
                 sw.set_subtitle("Turn the Claude lock on first")
             else:
                 sw.set_subtitle(idle)
-        self.sw_ks.set_active(bool(s.killswitch))
-        self.sw_ks.set_sensitive(not busy)
+        self.sw_ks.set_active(it.get("ks", bool(s.killswitch)))
         self.sw_ks.set_subtitle("On: the kernel rejects any packet that tries to reach Anthropic directly"
                                 if s.killswitch else "⚠ Missing. Switch it on again to repair"
                                 if s.ks_wanted and s.killswitch is False else
@@ -909,7 +911,7 @@ class Window(Adw.ApplicationWindow):
             self.row_sync.set_subtitle(f"⚠ The {s.link_name} binding is not on this profile. Sync to fix it")
         else:
             self.row_sync.set_subtitle("Picked a profile in Throne's own window? Adopt it here")
-        self.row_sync.set_sensitive(s.rule and not busy)
+        self.row_sync.set_sensitive(s.rule)
 
         # live
         if s.proxy is None:
@@ -998,10 +1000,10 @@ class Window(Adw.ApplicationWindow):
             self.g_activity.add(r)
             self.activity_rows.append(r)
 
-        if s.busy and not self.acting:
-            self.banner.set_title(f"{s.busy.get('msg', 'Working')} (from another window)")
+        if s.busy and not self.pending:              # started from another window, the TUI or the phone
+            self.banner.set_title(GLib.markup_escape_text(f"{s.busy.get('msg', 'Working')} (from elsewhere)"))
             self.banner.set_revealed(True)
-        elif not self.acting:
+        elif not self.pending:
             self.banner.set_revealed(False)
 
     def render_sessions(self, s: Snapshot):
@@ -1205,8 +1207,8 @@ class Window(Adw.ApplicationWindow):
 
     def tg_save(self):
         tok = self.e_token.get_text().strip() or None
-        self.act(lambda progress: self.ctl.telegram_setup(
-            tok, self._chat_list(), None, None, self.e_forward.get_text(), self.e_tgproxy.get_text(), progress=progress))
+        self.act(self.ctl.telegram_setup, tok, self._chat_list(), None, None, self.e_forward.get_text(),
+                 self.e_tgproxy.get_text())
 
     def tg_switch(self, **kw):
         if self.updating:
@@ -1214,7 +1216,7 @@ class Window(Adw.ApplicationWindow):
         t = (self.snap.telegram if self.snap else {}) or {}
         if all(bool(t.get(k)) == v for k, v in kw.items()):
             return
-        self.act(lambda progress: self.ctl.telegram_setup(**kw, progress=progress))
+        self.act(self.ctl.telegram_setup, **kw)
 
     def tg_check(self):
         tok = self.e_token.get_text().strip()
@@ -1258,43 +1260,67 @@ class Window(Adw.ApplicationWindow):
         self.toasts.add_toast(t)
         return False
 
-    def act(self, fn, *args):
-        if self.acting:
+    def act(self, fn, *args, intent: dict | None = None, **kw):
+        """Start the action in its own background process; the window stays usable. A newer
+        Throne action replaces a running one, and the banner's Cancel stops it."""
+        try:
+            oid = self.ctl.start_op(fn.__name__, args, kw)
+        except OpError as e:
+            self.toast(f"✗ {e}")
             return
-        self.acting = True
-        self.banner.set_title("Working…")
-        self.banner.set_revealed(True)
+        self.pending[oid] = intent or {}
+        if intent:
+            self.intent.update(intent)
         if self.snap:
             self.render(self.snap)
+        if not self.watching:
+            self.watching = True
+            GLib.timeout_add(400, self._watch_ops)
 
-        def progress(msg):
-            GLib.idle_add(self.banner.set_title, msg)
-
-        def work():
-            try:
-                res, ok = fn(*args, progress=progress), True
-            except OpError as e:
-                res, ok = str(e), False
-            except Exception as e:
-                res, ok = f"Unexpected error: {e}", False
-            GLib.idle_add(done, res, ok)
-
-        def done(res, ok):
-            self.acting = False
+    def _watch_ops(self):
+        from .core import _op_busy
+        b = _op_busy()
+        if b:
+            self.banner.set_title(GLib.markup_escape_text(b.get("msg", "Working…")))
+            self.banner.set_revealed(True)
+        elif not any(not (self.ctl.op_result(o) or {}).get("state") == "done" for o in self.pending):
             self.banner.set_revealed(False)
-            self.toast(("✓ " if ok else "✗ ") + res, 5 if ok else 9)
+        changed = False
+        for oid in list(self.pending):
+            r = self.ctl.op_result(oid)
+            if r and r.get("state") == "done":
+                intent = self.pending.pop(oid)
+                for k in intent:
+                    if not any(k in i for i in self.pending.values()):
+                        self.intent.pop(k, None)
+                if not r.get("cancelled"):
+                    self.toast(("✓ " if r["ok"] else "✗ ") + r["msg"], 5 if r["ok"] else 9)
+                changed = True
+        if changed:
+            self.ctl.cfg = config.load()                 # the action may have changed settings
+            self.ctl.throne.cfg = self.ctl.cfg
+            self.fo_key = None
             self.poll_now()
+        if not self.pending and not b:
+            self.banner.set_revealed(False)
+            self.watching = False
             return False
+        return True
 
-        threading.Thread(target=work, daemon=True).start()
+    def cancel(self, *_):
+        if self.ctl.cancel_op():
+            self.banner.set_title("Cancelling… (Throne is put back up)")
+            self.intent.clear()
+            if self.snap:
+                self.render(self.snap)
 
     def on_lock(self, sw, _p):
         if self.updating or not self.snap:
             return
         want = sw.get_active()
-        if want == (self.snap.lock_state != "off"):
+        if want == self.intent.get("lock", self.snap.lock_state != "off") and self.snap.lock_state != "partial":
             return
-        self.act(self.ctl.lock_on if want else self.ctl.lock_off)
+        self.act(self.ctl.lock_on if want else self.ctl.lock_off, intent={"lock": want})
 
     def _undo(self, sw, value: bool):
         self.updating = True
@@ -1305,27 +1331,35 @@ class Window(Adw.ApplicationWindow):
         if self.updating or not self.snap:
             return
         want = sw.get_active()
-        mine = bool(self.snap.wifi_lock) and self.snap.link_kind == kind
-        if want == mine:
+        cur = self.intent.get("link", self.snap.link_kind if self.snap.wifi_lock else None)
+        if want == (cur == kind):
             return
         if want and not self.snap.first(kind):
             self.toast(f"No {'Wi-Fi' if kind == 'wifi' else 'LAN'} card found")
             return self._undo(sw, False)
-        self.act(self.ctl.link_on, kind) if want else self.act(self.ctl.link_off)
+        if want:
+            self.act(self.ctl.link_on, kind, intent={"link": kind})
+        else:
+            self.act(self.ctl.link_off, intent={"link": None})
 
     def on_ks(self, sw, _p):
         if self.updating or not self.snap:
             return
         want = sw.get_active()
-        if want == bool(self.snap.killswitch):
+        if want == self.intent.get("ks", bool(self.snap.killswitch)):
             return
-        self.act(self.ctl.killswitch_on if want else self.ctl.killswitch_off)
+        self.act(self.ctl.killswitch_on if want else self.ctl.killswitch_off, intent={"ks": want})
 
     def set_opt(self, **kw):
         if self.updating:
             return
         if all(getattr(self.ctl.cfg, k) == v for k, v in kw.items()):
             return
+        for k, v in kw.items():                     # show it at once; the background action saves it
+            setattr(self.ctl.cfg, k, v)
+        self.fo_key = None
+        if self.snap:
+            self.render(self.snap)
         self.act(self.ctl.set_option, **kw)
 
     def on_drop_mode(self, row, _p):
@@ -1351,15 +1385,7 @@ class Window(Adw.ApplicationWindow):
         else:
             self.act(self.ctl.freeze_sessions)
 
-    def check_exit(self, progress=None):
-        d = self.ctl.check_exit()
-        if not d.get("ok"):
-            raise OpError(f"Exit check failed: {d.get('error')}")
-        return f"Claude comes out in {d['country']} ({d['ip']})" + (" — a blocked region!" if d["bad"] else "")
-
     def pick_profile(self):
-        if self.acting:
-            return
         cur = self.snap.profile.id if self.snap and self.snap.profile else -1
 
         def picked(p):

@@ -356,6 +356,7 @@ class ClaudeLockTUI(App):
         Binding("R", "resume", "Resume"),
         Binding("K", "kill_one", "Kill one", show=False),
         Binding("g", "telegram", "Telegram"),
+        Binding("c", "cancel", "Cancel action"),
         Binding("m", "phone", "Pair phone"),
         Binding("p", "profile", "Profile"),
         Binding("s", "sync", "Sync"),
@@ -369,7 +370,8 @@ class ClaudeLockTUI(App):
         super().__init__()
         self.ctl = Controller()
         self.snap: Snapshot | None = None
-        self.acting = False
+        self.pending: dict = {}
+        self.intent: dict = {}
         self.lat: list[float] = []
 
     # ---------- layout ----------
@@ -416,11 +418,11 @@ class ClaudeLockTUI(App):
         self.poll()
         self.set_interval(POLL, self._tick)
         self.set_interval(1, self._clock)
+        self.set_interval(0.4, self._watch_ops)
 
     # ---------- polling ----------
     def _tick(self) -> None:
-        if not self.acting:
-            self.poll()
+        self.poll()
 
     def _clock(self) -> None:
         if self.snap:
@@ -440,8 +442,6 @@ class ClaudeLockTUI(App):
         self.snap = s
         cfg = self.ctl.cfg
         level, title, detail = s.health
-        if self.acting:
-            level, title = "busy", "Working…"
         hero = self.query_one("#hero")
         hero.set_classes(level)
         prof = s.profile
@@ -468,25 +468,25 @@ class ClaudeLockTUI(App):
             sp.data = self.lat or [0]
             sp.set_class(len(self.lat) >= 3, "on")
 
-        busy = self.acting or bool(s.busy)
         bar = self.query_one("#busy", Static)
-        if s.busy and not self.acting:
-            bar.update(f"⟳ {s.busy.get('msg', 'Working')} (from another window)")
+        if s.busy and not self.pending:
+            bar.update(f"⟳ {s.busy.get('msg', 'Working')} (from elsewhere) · c to cancel")
             bar.add_class("on")
-        elif not self.acting:
+        elif not self.pending:
             bar.remove_class("on")
+        it = self.intent
 
         sl, sw = self.query_one("#sw-lock", Switch), self.query_one("#sw-wifi", Switch)
         se, sk = self.query_one("#sw-lan", Switch), self.query_one("#sw-ks", Switch)
         with self.prevent(Switch.Changed):
-            sl.value = s.lock_state != "off"
-            sw.value = bool(s.wifi_lock) and s.link_kind == "wifi"
-            se.value = bool(s.wifi_lock) and s.link_kind == "ethernet"
-            sk.value = bool(s.killswitch)
-        sl.disabled = busy or not s.throne_installed
-        sw.disabled = busy or not (s.rule or s.wifi_lock)
-        se.disabled = busy or not (s.rule or s.wifi_lock)
-        sk.disabled = busy
+            link = it.get("link", s.link_kind if s.wifi_lock else None)
+            sl.value = it.get("lock", s.lock_state != "off")
+            sw.value = link == "wifi"
+            se.value = link == "ethernet"
+            sk.value = it.get("ks", bool(s.killswitch))
+        sl.disabled = not s.throne_installed
+        sw.disabled = not (sl.value or s.wifi_lock)
+        se.disabled = not (sl.value or s.wifi_lock)
         ks = ("[green]on[/] · the kernel rejects any packet that tries to reach Anthropic directly" if s.killswitch
               else "[yellow]missing[/] · press x to load it again" if s.ks_wanted and s.killswitch is False
               else "[dim]off · nftables rule that blocks leaks even if an app ignores the proxy[/]")
@@ -672,41 +672,61 @@ class ClaudeLockTUI(App):
             ok = subprocess.run(["sudo", "-v"]).returncode == 0
         return ok
 
-    def run_op(self, fn, *args, sudo: bool = True) -> None:
-        if self.acting:
-            self.notify("Another action is running", severity="warning")
-            return
+    def run_op(self, fn, *args, sudo: bool = True, intent: dict | None = None) -> None:
+        """Start the action as a background process; the UI stays live. A newer Throne action
+        replaces the running one; c cancels."""
         if sudo and not self._sudo_ready():
             self.notify("sudo was refused", severity="error")
+            return self._reset_switches()
+        try:
+            oid = self.ctl.start_op(fn.__name__, args, new_session=False)   # keeps the terminal's sudo ticket
+        except OpError as e:
+            self.notify(str(e), severity="error")
             return
-        self.acting = True
+        self.pending[oid] = intent or {}
+        if intent:
+            self.intent.update(intent)
         bar = self.query_one("#busy", Static)
-        bar.update("⟳ Working…")
+        bar.update("⟳ Starting…  · c to cancel")
         bar.add_class("on")
         if self.snap:
             self.render_snap(self.snap)
-        self._do(fn, args)
 
-    @work(thread=True)
-    def _do(self, fn, args) -> None:
+    def _watch_ops(self) -> None:
+        from .core import _op_busy
         bar = self.query_one("#busy", Static)
+        b = _op_busy()
+        if b:
+            bar.update(f"⟳ {b.get('msg', 'Working…')}  · c to cancel")
+            bar.add_class("on")
+        changed = False
+        for oid in list(self.pending):
+            r = self.ctl.op_result(oid)
+            if r and r.get("state") == "done":
+                intent = self.pending.pop(oid)
+                for k in intent:
+                    if not any(k in i for i in self.pending.values()):
+                        self.intent.pop(k, None)
+                if not r.get("cancelled"):
+                    self.notify(r["msg"], title="Done" if r["ok"] else "Failed",
+                                severity="information" if r["ok"] else "error", timeout=6 if r["ok"] else 12)
+                changed = True
+        if not b and not self.pending:
+            bar.remove_class("on")
+        if changed:
+            from . import config
+            self.ctl.cfg = config.load()
+            self.ctl.throne.cfg = self.ctl.cfg
+            self.poll()
 
-        def progress(msg: str) -> None:
-            self.call_from_thread(bar.update, f"⟳ {msg}")
-        try:
-            res, ok = fn(*args, progress=progress), True
-        except OpError as e:
-            res, ok = str(e), False
-        except Exception as e:
-            res, ok = f"Unexpected error: {e}", False
-        self.call_from_thread(self._done, res, ok)
-
-    def _done(self, res: str, ok: bool) -> None:
-        self.acting = False
-        self.query_one("#busy", Static).remove_class("on")
-        self.notify(res, title="Done" if ok else "Failed", severity="information" if ok else "error",
-                    timeout=6 if ok else 12)
-        self.poll()
+    def action_cancel(self) -> None:
+        if self.ctl.cancel_op():
+            self.intent.clear()
+            self.query_one("#busy", Static).update("⟳ Cancelling… (Throne is put back up)")
+            if self.snap:
+                self.render_snap(self.snap)
+        else:
+            self.notify("Nothing to cancel")
 
     @on(Switch.Changed, "#sw-lock")
     def lock_switch(self, e: Switch.Changed) -> None:
@@ -730,18 +750,18 @@ class ClaudeLockTUI(App):
 
     def action_toggle_lock(self, want: bool | None = None) -> None:
         s = self.snap
-        if not s or self.acting:
+        if not s:
             return self._reset_switches()
-        on = s.lock_state != "off"
+        on = self.intent.get("lock", s.lock_state != "off")
         want = (not on) if want is None else want
         if want == on and s.lock_state != "partial":
             return
         if want:
-            self.run_op(self.ctl.lock_on)
+            self.run_op(self.ctl.lock_on, intent={"lock": True})
         else:
             def go(yes):
                 if yes:
-                    self.run_op(self.ctl.lock_off)
+                    self.run_op(self.ctl.lock_off, intent={"lock": False})
                 else:
                     self._reset_switches()
             self.push_screen(Confirm("Turn the Claude lock off?",
@@ -756,9 +776,9 @@ class ClaudeLockTUI(App):
 
     def _toggle_link(self, kind: str, want: bool | None) -> None:
         s = self.snap
-        if not s or self.acting:
+        if not s:
             return self._reset_switches()
-        on = bool(s.wifi_lock) and s.link_kind == kind
+        on = self.intent.get("link", s.link_kind if s.wifi_lock else None) == kind
         want = (not on) if want is None else want
         if want == on:
             return
@@ -770,19 +790,19 @@ class ClaudeLockTUI(App):
             self.notify(f"No {name} card found", severity="warning")
             return self._reset_switches()
         if want:
-            self.run_op(self.ctl.link_on, kind)
+            self.run_op(self.ctl.link_on, kind, intent={"link": kind})
         else:
-            self.run_op(self.ctl.link_off)
+            self.run_op(self.ctl.link_off, intent={"link": None})
 
     def action_toggle_killswitch(self, want: bool | None = None) -> None:
         s = self.snap
-        if not s or self.acting:
+        if not s:
             return self._reset_switches()
-        on = bool(s.killswitch)
+        on = self.intent.get("ks", bool(s.killswitch))
         want = (not on) if want is None else want
         if want == on:
             return
-        self.run_op(self.ctl.killswitch_on if want else self.ctl.killswitch_off)
+        self.run_op(self.ctl.killswitch_on if want else self.ctl.killswitch_off, intent={"ks": want})
 
     def action_freeze(self) -> None:
         s = self.snap
@@ -842,7 +862,7 @@ class ClaudeLockTUI(App):
                          lambda v: v and self.run_op(self.ctl.kill_session, int(v), sudo=False))
 
     def action_profile(self) -> None:
-        if self.acting or not self.snap:
+        if not self.snap:
             return
         cur = self.snap.profile.id if self.snap.profile else -1
 
