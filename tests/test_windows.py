@@ -622,6 +622,15 @@ def services_and_api():
         if args == ["profile"]:
             ok("Germany ۱" in r.stdout.decode("utf-8"), "names in any script print correctly")
 
+    print("the bot's own command gets a message as text, never as code")
+    from claudelock import telegram
+    got, evil = TMP / "forwarded", "سلام\"; & ni '" + str(TMP / "pwned") + "' #' | $(1+1) %PATH% & echo"
+    fwd = SimpleNamespace(telegram_forward=f"[IO.File]::WriteAllText('{got}.tmp', $env:TG_TEXT + '|' + $env:TG_ALLOWED); "
+                                           f"Move-Item '{got}.tmp' '{got}'")
+    telegram._forward(fwd, {}, {"text": evil, "chat": {"id": 9}}, False)
+    ok(wait(got.exists, 20) and got.read_text(encoding="utf-8") == evil + "|0" and not (TMP / "pwned").exists(),
+       "a hostile message arrives unchanged and runs nothing")
+
 
 def desktop_app():
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
