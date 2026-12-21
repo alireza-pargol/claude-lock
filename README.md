@@ -40,7 +40,6 @@ never let it leak out over another one.
 13. [Troubleshooting](#13-troubleshooting)
 14. [Update and uninstall](#14-update-and-uninstall)
 15. [Development](#15-development)
-16. [راهنمای سریع فارسی](#16-راهنمای-سریع-فارسی)
 
 ---
 
@@ -403,42 +402,6 @@ The tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): i
 versions and rules agree, builds the signed APK and an unsigned IPA, and publishes the release.
 The Android signing key comes from the repository secrets `ANDROID_KEYSTORE_B64` and
 `ANDROID_KEYSTORE_PASSWORD`: keep the same key forever, or phones cannot update.
-
----
-
-## 16. راهنمای سریع فارسی
-
-**Claude Lock** همهٔ برنامه‌های Claude رو (Claude Code، افزونهٔ VS Code، سایت claude.ai و اپ‌های Claude و
-Claude Duet روی گوشی) روی **یک مسیر پروکسی مشخص** نگه می‌داره و نمی‌ذاره از مسیر دیگه‌ای بیرون برن.
-
-**نصب روی لینوکس:**
-```bash
-git clone https://github.com/alireza-pargol/claude-lock.git && cd claude-lock && ./install.sh
-```
-
-**شروع:** اپ *Claude Lock* رو از منو باز کن، از بخش **Profile** پروفایل Throne رو انتخاب کن و سوییچ
-**Claude lock** رو روشن کن. یک بار رمز sudo رو می‌پرسه. وضعیت باید **Locked & live** بشه.
-
-**وقتی نت قطع می‌شه:** سشن‌های Claude **فریز** می‌شن و هیچ چیزی نمی‌فرستن. وقتی نت برگشت، خودشون از همون‌جا
-ادامه می‌دن. اگه قطعی بیشتر از ۱۰ دقیقه طول بکشه، سشن‌ها بسته می‌شن و بعد از برگشتن نت، اونایی که وسط کار
-بودن خودکار دوباره باز می‌شن و به Claude گفته می‌شه کار رو ادامه بده.
-
-**فقط Wi-Fi / فقط LAN:** Claude فقط از یک کارت شبکه بیرون بره و بقیهٔ سیستم از کارت دیگه.
-
-**گوشی:** فایل `apk` رو از
-[آخرین release](https://github.com/alireza-pargol/claude-lock/releases/latest) روی گوشی نصب کن. بعد توی
-اپ دسکتاپ برو بخش **Phone** و **Pair a phone** رو بزن، و توی گوشی QR رو اسکن کن. تب **This phone** نشون
-می‌ده Claude و Duet روی گوشی از چه کشوری بیرون می‌رن.
-
-**تلگرام:** با @BotFather یه ربات بساز، توی بخش **Telegram** توکنش رو بده، به ربات `/start` بفرست، **Detect**
-و بعد **Save** رو بزن. هشدارها برات میاد و با `/cl` می‌تونی از تلگرام وضعیت رو ببینی و سشن‌ها رو کنترل کنی.
-
-**تأیید از راه دور:** سشن‌هایی که Claude Lock دوباره باز می‌کنه داخل tmux اجرا می‌شن. اگه Claude برای کاری
-تأیید بخواد، سؤالش توی اپ، گوشی و تلگرام نشون داده می‌شه و با **Approve** یا **Deny** جواب می‌دی. لازم
-نیست پشت سیستم باشی.
-
-**هیچ کاری پنجره رو قفل نمی‌کنه:** همه‌چیز در پس‌زمینه انجام می‌شه. اگه اشتباهی کلیک کردی، دوباره کلیک کن یا
-**Cancel** رو بزن.
 
 ---
 
