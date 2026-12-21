@@ -1,13 +1,11 @@
 """Everything the UIs can do, in one place. GUI, TUI and CLI all call this."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import secrets
 import shutil
 import signal
-import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -15,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import config, sessions, system, telegram
+from . import config, files, sessions, system, telegram
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -64,12 +62,11 @@ def _noop(_: str) -> None:
 # ---------- events ----------
 def event(kind: str, msg: str) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with EVENTS.open("a") as f:
-        f.write(json.dumps({"t": time.time(), "kind": kind, "msg": msg}, ensure_ascii=False) + "\n")
+    files.append_text(EVENTS, json.dumps({"t": time.time(), "kind": kind, "msg": msg}, ensure_ascii=False) + "\n")
     try:
         if EVENTS.stat().st_size > 200_000:
-            lines = EVENTS.read_text().splitlines()[-500:]
-            EVENTS.write_text("\n".join(lines) + "\n")
+            lines = files.read_text(EVENTS).splitlines()[-500:]
+            files.write_text(EVENTS, "\n".join(lines) + "\n")
     except OSError:
         pass
 
@@ -86,7 +83,7 @@ def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) ->
 
 def events(n: int = 50) -> list[dict]:
     try:
-        lines = EVENTS.read_text().splitlines()[-n:]
+        lines = files.read_text(EVENTS).splitlines()[-n:]
     except OSError:
         return []
     res = []
@@ -122,7 +119,7 @@ class Snapshot:
     orphans: list[Session] = field(default_factory=list)    # died busy without us
     frozen: dict = field(default_factory=dict)
     prompts: list[dict] = field(default_factory=list)       # resumed sessions waiting for an approval
-    killswitch: bool | None = None          # nftables rejects direct packets to Anthropic (live probe)
+    killswitch: bool | None = None          # the firewall rejects direct packets to Anthropic (live probe)
     ks_wanted: bool = False                 # kill_switch is on in the config
     telegram: dict = field(default_factory=dict)
     direct: int = 0                         # sockets straight to Anthropic, bypassing the proxy
@@ -203,7 +200,7 @@ class Snapshot:
             return "bad", "Proxy down", f"{self.proxy.error}. " + (
                 f"{fz} session(s) frozen; they carry on when it is back." if fz else "Claude is blocked until it is back.")
         if self.killswitch is False and self.ks_wanted:
-            return "warn", "Kill-switch missing", "The kernel kill-switch is not loaded. Turn it on again to repair it."
+            return "warn", "Kill-switch missing", f"The {system.KS_LABEL.lower()} is not loaded. Turn it on again to repair it."
         if self.direct:
             return "warn", "Direct traffic", f"{self.direct} connection(s) reach Anthropic without the proxy"
         return "ok", "Locked & live", ""
@@ -238,10 +235,10 @@ def _main_thread() -> bool:
 
 def _op_busy() -> dict | None:
     try:
-        d = json.loads(OP_STATE.read_text())
+        d = json.loads(files.read_text(OP_STATE))
     except (OSError, ValueError):
         return None
-    if not os.path.exists(f"/proc/{d.get('pid', 0)}") or time.time() - d.get("started", 0) > 600:
+    if not system.pid_alive(d.get("pid", 0)) or time.time() - d.get("started", 0) > 600:
         return None
     return d
 
@@ -257,20 +254,20 @@ class Controller:
     def link_lock(self) -> dict | None:
         """{"iface", "kind"} while Claude is locked to one link."""
         try:
-            d = json.loads(LINK_STATE.read_text())
+            d = json.loads(files.read_text(LINK_STATE))
             if d.get("iface"):
                 return d
         except (OSError, ValueError):
             pass
         try:                                   # the Wi-Fi-only lock of older versions
-            iface = WIFI_STATE.read_text().strip()
+            iface = files.read_text(WIFI_STATE).strip()
         except OSError:
             return None
         if not iface:
             return None
         d = {"iface": iface, "kind": "wifi"}
-        LINK_STATE.write_text(json.dumps(d))
-        WIFI_STATE.unlink(missing_ok=True)
+        files.write_text(LINK_STATE, json.dumps(d))
+        files.unlink(WIFI_STATE)
         return d
 
     def wifi_lock(self) -> str | None:
@@ -280,7 +277,7 @@ class Controller:
 
     def exit_state(self) -> dict | None:
         try:
-            return json.loads(EXIT_STATE.read_text())
+            return json.loads(files.read_text(EXIT_STATE))
         except (OSError, ValueError):
             return None
 
@@ -326,7 +323,7 @@ class Controller:
         s.ks_wanted = cfg.kill_switch
         s.telegram = self.telegram_status()
         try:
-            s.watchdog = json.loads(WATCHDOG_STATE.read_text())
+            s.watchdog = json.loads(files.read_text(WATCHDOG_STATE))
         except (OSError, ValueError):
             s.watchdog = None
         if check_proxy:
@@ -341,7 +338,7 @@ class Controller:
         deadline = time.time() + (40 if self.wait_lock else 0)
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                system.lock_fd(fd)
                 break
             except BlockingIOError:
                 if time.time() >= deadline:
@@ -352,16 +349,16 @@ class Controller:
                 time.sleep(0.3)
 
         def report(msg: str) -> None:
-            OP_STATE.write_text(json.dumps({"op": name, "msg": msg, "pid": os.getpid(), "started": time.time()}))
+            files.write_text(OP_STATE, json.dumps({"op": name, "msg": msg, "pid": os.getpid(), "started": time.time()}))
             progress(msg)
 
         try:
             report(name)
             yield report
         finally:
-            OP_STATE.unlink(missing_ok=True)
-            MAINTENANCE.unlink(missing_ok=True)
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            files.unlink(OP_STATE)
+            files.unlink(MAINTENANCE)
+            system.unlock_fd(fd)
             os.close(fd)
 
     def _throne_cycle(self, report: Progress, tag: str, change: Callable[[], None]) -> None:
@@ -369,11 +366,12 @@ class Controller:
         Whatever happens (error, Cancel), Throne is running again afterwards."""
         if not self.throne.installed:
             raise OpError("Throne is not installed")
-        MAINTENANCE.write_text(str(time.time()))
+        files.write_text(MAINTENANCE, str(time.time()))
         self.throne.backup(tag, STATE_DIR)
         stopped = False
         try:
             if self.throne.running():
+                self.throne.can_restart()             # refused here, nothing has changed yet
                 report("Stopping Throne…")
                 stopped = True
                 self.throne.stop()
@@ -383,11 +381,15 @@ class Controller:
             self.throne.start()
             stopped = False
         finally:
-            if stopped and not self.throne.running():
+            if stopped:
                 old = signal.signal(signal.SIGTERM, signal.SIG_IGN) if _main_thread() else None
                 try:
                     report("Starting Throne again…")
-                    self.throne.start()
+                    for _ in range(40):               # cancelled while it was still on its way out
+                        if not self.throne.running():
+                            self.throne.start()
+                            break
+                        time.sleep(0.25)
                 except Exception:
                     pass
                 finally:
@@ -404,13 +406,16 @@ class Controller:
 
     def install_service(self) -> bool:
         """Write the watchdog unit for this install; True when it changed."""
+        if system.WINDOWS:
+            return system.svc_register(self.cfg.service)
         before = SERVICE_FILE.read_text() if SERVICE_FILE.exists() else ""
         self._install_service()
         return SERVICE_FILE.read_text() != before
 
     def _install_service(self) -> None:
-        mine = Path(sys.executable).with_name("claude-lock")     # the venv's entry point: no PATH needed
-        exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
+        if system.WINDOWS:                            # a scheduled task instead: svc("enable") registers it
+            return
+        exe = system.self_cmd()[0]                    # the venv's entry point: no PATH needed
         SERVICE_FILE.parent.mkdir(parents=True, exist_ok=True)
         unit = ("[Unit]\nDescription=Claude Lock watchdog: freeze or kill Claude sessions when the locked route is down, resume them after\n"
                 "After=default.target\n\n[Service]\nType=simple\n"
@@ -426,6 +431,8 @@ class Controller:
         with self._op("Turning the lock on", progress) as report:
             if not self.throne.installed:
                 raise OpError("Throne is not installed")
+            if self.throne.rule_profile_id() is None and not self.throne.profile(cfg.profile_id):
+                raise OpError("Choose a Throne profile for Claude first")
             settings = Path(cfg.claude_settings)
             if settings.exists() and not (STATE_DIR / "settings.json.before-lock").exists():
                 shutil.copy(settings, STATE_DIR / "settings.json.before-lock")
@@ -439,10 +446,10 @@ class Controller:
                 self._throne_cycle(report, "lock", change)
             report("Pointing Claude at the proxy…")
             system.settings_env(settings, True, cfg.proxy, cfg.no_proxy)
-            report("Blocking direct access in /etc/hosts…")
+            report(f"Blocking direct access in {system.HOSTS_NAME}…")
             system.hosts_block(cfg.hosts_names, STATE_DIR)
             if cfg.kill_switch:
-                report("Adding the kernel kill-switch (nftables)…")
+                report(f"Adding the {system.KS_LABEL.lower()} ({system.KS_TOOL})…")
                 system.killswitch_apply(cfg.block_ranges)
             report("Checking the proxy…")
             if not self._wait_proxy(20):
@@ -463,9 +470,9 @@ class Controller:
             n = sessions.thaw()
             if n:
                 report(f"Unfreezing {n} Claude session(s)…")
-            report("Removing the /etc/hosts block…")
+            report(f"Removing the block from {system.HOSTS_NAME}…")
             system.hosts_unblock()
-            report("Removing the kernel kill-switch…")
+            report(f"Removing the {system.KS_LABEL.lower()}…")
             system.killswitch_remove()
             self._restore_routes(report)
             report("Removing the proxy from Claude's settings…")
@@ -479,8 +486,8 @@ class Controller:
                     self._throne_cycle(report, "unlock", change)
                 else:
                     change()
-            WIFI_STATE.unlink(missing_ok=True)
-            LINK_STATE.unlink(missing_ok=True)
+            files.unlink(WIFI_STATE)
+            files.unlink(LINK_STATE)
             event("unlock", "Lock turned off")
             return "Unlocked: everything is back to normal"
 
@@ -498,8 +505,8 @@ class Controller:
             p = self.throne.profile(pid)
             if not p or p.bound != iface or any(x.bound for x in self.throne.profiles() if x.id != pid):
                 self._throne_cycle(report, kind, lambda: self.throne.bind(pid, iface))
-            LINK_STATE.write_text(json.dumps({"iface": iface, "kind": kind}))
-            WIFI_STATE.unlink(missing_ok=True)
+            files.write_text(LINK_STATE, json.dumps({"iface": iface, "kind": kind}))
+            files.unlink(WIFI_STATE)
             rest = self._reroute(iface, report) if self.cfg.reroute_rest else ""
             note = "" if system.iface_up(iface) else f" (no {name} connected right now, so Claude stays paused)"
             event("link", f"Claude locked to {name} {iface}{note}{rest}")
@@ -509,8 +516,8 @@ class Controller:
         with self._op("Releasing the link lock", progress) as report:
             if any(p.bound for p in self.throne.profiles()):
                 self._throne_cycle(report, "link-off", lambda: self.throne.bind(None))
-            LINK_STATE.unlink(missing_ok=True)
-            WIFI_STATE.unlink(missing_ok=True)
+            files.unlink(LINK_STATE)
+            files.unlink(WIFI_STATE)
             self._restore_routes(report)
             event("link", "Link lock released")
             return "Claude uses the default connection again"
@@ -540,12 +547,12 @@ class Controller:
         except OpError as e:
             event("link", f"Could not move the default route: {e}")
             return f" · could not move the rest to {KIND_NAME[other.kind]}"
-        REROUTE.write_text(json.dumps({"conn": conn, "iface": iface, "v4": v4, "v6": v6}))
+        files.write_text(REROUTE, json.dumps({"conn": conn, "iface": iface, "v4": v4, "v6": v6}))
         return f" · everything else now uses {KIND_NAME[other.kind]} ({other.name})"
 
     def _restore_routes(self, report: Progress = _noop) -> None:
         try:
-            d = json.loads(REROUTE.read_text())
+            d = json.loads(files.read_text(REROUTE))
         except (OSError, ValueError):
             return
         report("Restoring the default route…")
@@ -554,7 +561,7 @@ class Controller:
         except OpError as e:
             event("link", f"Could not restore the route metric: {e}")
             return
-        REROUTE.unlink(missing_ok=True)
+        files.unlink(REROUTE)
 
     # ---------- background actions (the UIs never wait) ----------
     def start_op(self, name: str, args: list | tuple = (), kwargs: dict | None = None,
@@ -571,20 +578,17 @@ class Controller:
             except OSError:
                 pass
         oid = f"{int(time.time() * 1000)}-{secrets.token_hex(3)}"
-        (OPS_DIR / f"{oid}.json").write_text(json.dumps({"state": "running", "name": name, "at": time.time()}))
-        mine = Path(sys.executable).with_name("claude-lock")
-        exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
+        files.write_text(OPS_DIR / f"{oid}.json", json.dumps({"state": "running", "name": name, "at": time.time()}))
         spec = json.dumps({"name": name, "args": list(args), "kwargs": kwargs or {}})
-        log = open(STATE_DIR / "ops.log", "a")
-        subprocess.Popen([exe, "op", oid, spec], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         start_new_session=new_session, close_fds=True)
+        log = open(STATE_DIR / "ops.log", "a", encoding="utf-8")
+        system.spawn([*system.self_cmd(), "op", oid, spec], log, new_session)
         log.close()
         return oid
 
     @staticmethod
     def op_result(oid: str) -> dict | None:
         try:
-            return json.loads((OPS_DIR / f"{oid}.json").read_text())
+            return json.loads(files.read_text(OPS_DIR / f"{oid}.json"))
         except (OSError, ValueError):
             return None
 
@@ -594,16 +598,11 @@ class Controller:
         b = _op_busy()
         if not b:
             return False
-        try:
-            os.kill(b["pid"], signal.SIGTERM)
-            return True
-        except OSError:
-            return False
+        return system.interrupt(b["pid"])
 
     def run_op(self, oid: str, spec: dict) -> None:
         """The body of `claude-lock op`: run one action, write its result for the UI."""
-        signal.signal(signal.SIGTERM, _on_term)
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)          # closing the terminal must not cut it short
+        system.arm_cancel(_on_term)
         self.wait_lock = True
         out = OPS_DIR / f"{oid}.json"
         name = spec["name"]
@@ -623,7 +622,7 @@ class Controller:
         except Exception as e:
             res["msg"] = f"Unexpected error: {e}"
         res["at"] = time.time()
-        out.write_text(json.dumps(res))
+        files.write_text(out, json.dumps(res))
 
     def check_exit_msg(self, progress: Progress = _noop) -> str:
         d = self.check_exit()
@@ -655,22 +654,24 @@ class Controller:
         unit = PHONE_SERVICE_FILE
         if on:
             api.ensure_cert()
-            mine = Path(sys.executable).with_name("claude-lock")
-            exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
-            text = api.service_file(exe)
-            unit.parent.mkdir(parents=True, exist_ok=True)
-            if not unit.exists() or unit.read_text() != text:
-                unit.write_text(text)
-                system.svc("daemon-reload")
+            if not system.WINDOWS:
+                text = api.service_file(system.self_cmd()[0])
+                unit.parent.mkdir(parents=True, exist_ok=True)
+                if not unit.exists() or unit.read_text() != text:
+                    unit.write_text(text)
+                    system.svc("daemon-reload")
+            note = system.phone_port(self.cfg.api_port, True)
             system.svc("enable", api.SERVICE)
             system.svc("restart", api.SERVICE)
-        elif unit.exists():
-            system.svc("disable", "--now", api.SERVICE)
+        else:
+            if system.WINDOWS or unit.exists():
+                system.svc("disable", "--now", api.SERVICE)
+            note = system.phone_port(self.cfg.api_port, False)
         if self.cfg.api_enabled != on:
             self.cfg.api_enabled = on
             config.save(self.cfg)
         event("phone", f"Phone access {'on' if on else 'off'}")
-        return f"Phone access {'on, port ' + str(self.cfg.api_port) if on else 'off'}"
+        return f"Phone access {'on, port ' + str(self.cfg.api_port) if on else 'off'}{note}"
 
     def phone_pair(self, name: str = "Phone") -> dict:
         from . import api
@@ -763,7 +764,7 @@ class Controller:
         return f"Test message sent to {n} chat(s)"
 
     def telegram_forget(self, progress: Progress = _noop) -> str:
-        Path(os.path.expanduser(telegram.DEFAULT_ENV)).unlink(missing_ok=True)
+        files.unlink(Path(os.path.expanduser(telegram.DEFAULT_ENV)))
         self.cfg.telegram = self.cfg.telegram_listen = False
         self.cfg.telegram_env = str(telegram.DEFAULT_ENV)
         config.save(self.cfg)
@@ -774,18 +775,18 @@ class Controller:
     def _bot_service(self) -> None:
         unit = BOT_SERVICE_FILE
         if self.cfg.telegram_listen:
-            mine = Path(sys.executable).with_name("claude-lock")
-            exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
-            text = ("[Unit]\nDescription=Claude Lock Telegram bot: answers /cl commands\nAfter=network-online.target\n\n"
-                    f"[Service]\nType=simple\nExecStart={exe} bot\nRestart=always\nRestartSec=10\n\n"
-                    "[Install]\nWantedBy=default.target\n")
-            unit.parent.mkdir(parents=True, exist_ok=True)
-            if not unit.exists() or unit.read_text() != text:
-                unit.write_text(text)
-                system.svc("daemon-reload")
+            if not system.WINDOWS:
+                exe = system.self_cmd()[0]
+                text = ("[Unit]\nDescription=Claude Lock Telegram bot: answers /cl commands\nAfter=network-online.target\n\n"
+                        f"[Service]\nType=simple\nExecStart={exe} bot\nRestart=always\nRestartSec=10\n\n"
+                        "[Install]\nWantedBy=default.target\n")
+                unit.parent.mkdir(parents=True, exist_ok=True)
+                if not unit.exists() or unit.read_text() != text:
+                    unit.write_text(text)
+                    system.svc("daemon-reload")
             system.svc("enable", telegram.SERVICE)
             system.svc("restart", telegram.SERVICE)
-        elif unit.exists():
+        elif system.WINDOWS or unit.exists():
             system.svc("disable", "--now", telegram.SERVICE)
 
     def answer(self, words: list[str]) -> str:
@@ -852,23 +853,23 @@ class Controller:
         except OpError as e:
             return f"✗ {e}"
 
-    # ---------- kernel kill-switch ----------
+    # ---------- kill-switch ----------
     def killswitch_on(self, progress: Progress = _noop) -> str:
         with self._op("Adding the kill-switch", progress):
             system.killswitch_apply(self.cfg.block_ranges)
             if not self.cfg.kill_switch:
                 self.cfg.kill_switch = True
                 config.save(self.cfg)
-            event("lock", "Kernel kill-switch on")
-            return "Direct packets to Anthropic are now rejected by the kernel"
+            event("lock", f"{system.KS_LABEL} on")
+            return f"Direct packets to Anthropic are now rejected by {system.KS_BY}"
 
     def killswitch_off(self, progress: Progress = _noop) -> str:
         with self._op("Removing the kill-switch", progress):
             system.killswitch_remove()
             self.cfg.kill_switch = False
             config.save(self.cfg)
-            event("unlock", "Kernel kill-switch off")
-            return "Kernel kill-switch removed"
+            event("unlock", f"{system.KS_LABEL} off")
+            return f"{system.KS_LABEL} removed"
 
     # ---------- exit check ----------
     def check_exit(self) -> dict:
@@ -883,7 +884,7 @@ class Controller:
         if not e.ok:
             d["bad"] = old.get("bad", False)
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        EXIT_STATE.write_text(json.dumps(d))
+        files.write_text(EXIT_STATE, json.dumps(d))
         return d
 
     def set_profile(self, pid: int, progress: Progress = _noop, restart_watchdog: bool = True) -> str:
@@ -1039,7 +1040,7 @@ class Controller:
         cut = time.time() - hours * 3600
         res = []
         try:
-            with HISTORY.open() as f:
+            with HISTORY.open(encoding="utf-8") as f:
                 for ln in f:
                     try:
                         d = json.loads(ln)
@@ -1087,10 +1088,9 @@ class Controller:
         d = {"t": bucket["t"], "ok": bucket["ok"], "fail": bucket["fail"], "p": bucket.get("p"),
              "if": bucket.get("if"), "ms": round(bucket["ms"] / bucket["ok"]) if bucket["ok"] else None}
         try:
-            with HISTORY.open("a") as f:
-                f.write(json.dumps(d) + "\n")
+            files.append_text(HISTORY, json.dumps(d) + "\n")
             if HISTORY.stat().st_size > 1_500_000:          # ~ two weeks of minutes
-                HISTORY.write_text("\n".join(HISTORY.read_text().splitlines()[-14 * 1440:]) + "\n")
+                files.write_text(HISTORY, "\n".join(files.read_text(HISTORY).splitlines()[-14 * 1440:]) + "\n")
         except OSError:
             pass
 
@@ -1128,7 +1128,7 @@ class Controller:
                 if time.time() - MAINTENANCE.stat().st_mtime < 180:
                     fails = 0
                     try:
-                        hb.write_text(json.dumps({"at": time.time(), "ok": True, "paused": True, "fails": 0,
+                        files.write_text(hb, json.dumps({"at": time.time(), "ok": True, "paused": True, "fails": 0,
                                                   "down": down, "mode": mode}))
                     except OSError:
                         pass
@@ -1160,11 +1160,11 @@ class Controller:
                 if system.killswitch_active(cfg.block_ranges) is False:
                     if system.killswitch_apply(cfg.block_ranges, interactive=False) and \
                             system.killswitch_active(cfg.block_ranges):
-                        event("lock", "Kernel kill-switch was missing: loaded it again")
+                        event("lock", f"{system.KS_LABEL} was missing: loaded it again")
                         say("kill-switch reloaded")
                     else:                          # no cached sudo, or it does not take: retry hourly
                         last_ks = now + 3540
-                        say("kill-switch missing and could not be reloaded without a password")
+                        say("kill-switch missing and could not be reloaded without administrator rights")
             if not dry_run:
                 try:
                     ps = sessions.prompts()
@@ -1280,7 +1280,7 @@ class Controller:
                 killed_at = 0.0
 
             try:
-                hb.write_text(json.dumps({"at": time.time(), "ok": chk.ok, "ms": chk.ms, "fails": fails,
+                files.write_text(hb, json.dumps({"at": time.time(), "ok": chk.ok, "ms": chk.ms, "fails": fails,
                                           "down": down, "mode": mode, "since": down_since if down else None,
                                           "frozen": len(sessions.frozen_state().get("pids", [])) if down else 0}))
             except OSError:

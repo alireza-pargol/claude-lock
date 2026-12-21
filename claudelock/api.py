@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, config, system
+from . import __version__, config, files, system
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -36,6 +36,8 @@ def ensure_cert() -> None:
         return
     API_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(API_DIR, 0o700)
+    if system.WINDOWS:                         # no openssl command there
+        return system.make_cert(CERT, KEY)
     r = system.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
                     "-days", "3650", "-nodes", "-subj", "/CN=claude-lock", "-keyout", str(KEY), "-out", str(CERT)], 30)
     if r.returncode != 0:
@@ -45,7 +47,7 @@ def ensure_cert() -> None:
 
 def fingerprint() -> str:
     ensure_cert()
-    der = ssl.PEM_cert_to_DER_cert(CERT.read_text())
+    der = ssl.PEM_cert_to_DER_cert(files.read_text(CERT))
     return hashlib.sha256(der).hexdigest()
 
 
@@ -56,7 +58,7 @@ def _hash(token: str) -> str:
 
 def devices() -> list[dict]:
     try:
-        return json.loads(DEVICES.read_text())
+        return json.loads(files.read_text(DEVICES))
     except (OSError, ValueError):
         return []
 
@@ -65,9 +67,9 @@ def _save_devices(d: list[dict]) -> None:
     API_DIR.mkdir(parents=True, exist_ok=True)
     tmp = DEVICES.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
-    tmp.replace(DEVICES)
+    files.replace(tmp, DEVICES)
 
 
 def addresses() -> list[str]:
@@ -76,12 +78,9 @@ def addresses() -> list[str]:
     for l in system.links():
         if l.connected and l.ip:
             res.append(l.ip)
-    for line in system.out(["ip", "-4", "-o", "addr"]).splitlines():
-        parts = line.split()
-        if len(parts) > 3 and parts[1].startswith(("tailscale", "zt", "wg")):
-            ip = parts[3].split("/")[0]
-            if ip not in res:
-                res.append(ip)
+    for ip in system.vpn_ips():
+        if ip not in res:
+            res.append(ip)
     return res
 
 

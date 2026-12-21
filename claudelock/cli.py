@@ -7,9 +7,15 @@ import os
 import sys
 import time
 
-from . import __version__
-from .core import KIND_NAME, Controller, Snapshot, events, snapshot_json
+from . import __version__, system
+from .core import KIND_NAME, Controller, Snapshot, _on_term, events, snapshot_json
 from .system import OpError
+
+for _s in ("stdout", "stderr"):          # pythonw has no console; other Windows consoles may not start in UTF-8
+    if getattr(sys, _s) is None:
+        setattr(sys, _s, open(os.devnull, "w", encoding="utf-8"))
+    elif system.WINDOWS:
+        getattr(sys, _s).reconfigure(encoding="utf-8", errors="replace")
 
 try:
     from rich.console import Console
@@ -155,7 +161,7 @@ def latest_release() -> str | None:
 
 
 def do_update(check: bool) -> int:
-    """The Linux app runs from its git folder (editable install): pull, then reinstall."""
+    """The app runs from its git folder (editable install): pull, then reinstall."""
     import subprocess
     from pathlib import Path
     src = Path(__file__).resolve().parents[1]
@@ -164,7 +170,7 @@ def do_update(check: bool) -> int:
     if check:
         return 0
     if not (src / ".git").exists():
-        p(f"[red]✗ {src} is not a git checkout: download the release and run ./install.sh[/]")
+        p(f"[red]✗ {src} is not a git checkout: download the release and run {'install.cmd' if system.WINDOWS else './install.sh'}[/]")
         return 1
     if subprocess.run(["git", "-C", str(src), "status", "--porcelain", "--untracked-files=no"],
                       capture_output=True, text=True).stdout.strip():
@@ -173,12 +179,18 @@ def do_update(check: bool) -> int:
     r = subprocess.run(["git", "-C", str(src), "pull", "--ff-only"], text=True)
     if r.returncode != 0:
         return r.returncode
+    if system.WINDOWS:                     # a new process: this one must let go of the files being replaced
+        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(src / "install.ps1"),
+                          "-WaitFor", str(os.getpid())])
+        return 0
     return subprocess.run([str(src / "install.sh")]).returncode
 
 
 def run_action(fn, *args) -> None:
     def progress(msg):
         p(f"[cyan]›[/] {msg}")
+    if system.WINDOWS:                     # so Cancel (or a newer action) can stop this one cleanly
+        system.arm_cancel(_on_term)
     try:
         p(f"[green]✓[/] {fn(*args, progress=progress)}")
     except OpError as e:
@@ -217,9 +229,9 @@ def main(argv=None) -> None:
     rs = sub.add_parser("resume", help="reopen an interrupted session (or all) and let Claude continue")
     rs.add_argument("id", nargs="?", default="all", help="session id (prefix) or 'all'")
     rs.add_argument("--no-prompt", action="store_true", help="just reopen it, do not ask Claude to continue")
-    sub.add_parser("freeze", help="pause every Claude session now (cgroup freezer)")
+    sub.add_parser("freeze", help="pause every Claude session now")
     sub.add_parser("thaw", help="let frozen Claude sessions carry on")
-    ks = sub.add_parser("killswitch", help="kernel rule that rejects direct packets to Anthropic")
+    ks = sub.add_parser("killswitch", help="firewall rule that rejects direct packets to Anthropic")
     ks.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
     sub.add_parser("exit", help="check now which IP and country Claude comes out of")
     hi = sub.add_parser("history", help="uptime and latency per hour and per profile")
@@ -262,17 +274,33 @@ def main(argv=None) -> None:
     ev = sub.add_parser("events", help="recent activity")
     ev.add_argument("-n", type=int, default=20)
     sub.add_parser("config", help="show the config file path")
-    wa = sub.add_parser("watch", help="watchdog loop (run by the systemd service)")
+    wa = sub.add_parser("watch", help="watchdog loop (run by the background service)")
     wa.add_argument("--dry-run", action="store_true", help="check and report, never kill")
     sub.add_parser("install-service", help=argparse.SUPPRESS)
+    ho = sub.add_parser("hosted", help=argparse.SUPPRESS)      # Windows: a resumed session in its own window
+    ho.add_argument("spec")
     sub.add_parser("gui", help="open the desktop app")
     sub.add_parser("tui", help="open the terminal UI")
     a = ap.parse_args(argv)
 
     if a.cmd is None:
         desktop = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
-        a.cmd = "gui" if desktop and not os.environ.get("SSH_CONNECTION") else "tui"
+        a.cmd = "gui" if (desktop or system.WINDOWS) and not os.environ.get("SSH_CONNECTION") else "tui"
 
+    if system.WINDOWS:
+        if a.cmd in ("watch", "bot", "serve"):
+            from .winsvc import follow_supervisor
+            follow_supervisor()
+        if a.cmd == "hosted":
+            from .wincon import host
+            return host(a.spec)
+    if a.cmd == "gui" and system.WINDOWS:
+        if sys.stdin and sys.stdin.isatty():            # from a terminal: give the prompt back
+            from .winproc import popen_detached
+            popen_detached([system.python(window=True), "-I", "-m", "claudelock.gui_win"])
+            return None
+        from .gui_win import main as gui_main
+        return gui_main()
     if a.cmd == "gui":
         from .gui import main as gui_main
         return gui_main()
@@ -467,6 +495,8 @@ def main(argv=None) -> None:
     elif a.cmd == "install-service":
         print("changed" if c.install_service() else "unchanged")
     elif a.cmd == "watch":
+        if system.WINDOWS:
+            system.arm_cancel(_on_term)
         c.watch(dry_run=a.dry_run)
 
 

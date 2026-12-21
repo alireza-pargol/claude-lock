@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import files
 from .config import CONFIG_DIR, STATE_DIR, Config
 from .system import OpError
 
@@ -29,7 +30,7 @@ COMMANDS = [("cl", "Claude Lock: status · sessions · resume · freeze · thaw 
 def creds(cfg: Config) -> tuple[str, list[str]]:
     """(token, chat ids) from the env file (TOKEN=..., CHAT_ID=a,b)."""
     try:
-        text = Path(os.path.expanduser(cfg.telegram_env)).read_text()
+        text = files.read_text(Path(os.path.expanduser(cfg.telegram_env)))
     except OSError:
         return "", []
     env = {}
@@ -46,9 +47,9 @@ def save_creds(path: str, token: str, chats: list[str]) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"# Claude Lock Telegram bot (keep private)\nTOKEN={token}\nCHAT_ID={','.join(chats)}\n")
-    tmp.replace(p)
+    files.replace(tmp, p)
     os.chmod(p, 0o600)
 
 
@@ -154,7 +155,7 @@ def send_detached(cfg: Config, text: str) -> None:
 # ---------- listener (claude-lock bot) ----------
 def heartbeat() -> dict:
     try:
-        return json.loads(BOT_STATE.read_text())
+        return json.loads(files.read_text(BOT_STATE))
     except (OSError, ValueError):
         return {}
 
@@ -162,7 +163,7 @@ def heartbeat() -> dict:
 def _beat(**kw) -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        BOT_STATE.write_text(json.dumps({"at": time.time(), **kw}))
+        files.write_text(BOT_STATE, json.dumps({"at": time.time(), **kw}))
     except OSError:
         pass
 
@@ -214,7 +215,7 @@ def listen(cfg: Config, answer) -> None:
             continue
         for u in ups:
             off = max(off, u["update_id"])
-            OFFSET.write_text(str(off))
+            files.write_text(OFFSET, str(off))
             cq = u.get("callback_query")
             msg = u.get("message") or (cq or {}).get("message") or {}
             chat = str((msg.get("chat") or {}).get("id", ""))

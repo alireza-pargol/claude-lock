@@ -13,8 +13,17 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import files
+
+WINDOWS = os.name == "nt"
 HOME = Path.home()
 HOSTS = Path("/etc/hosts")
+CURL = ["curl"]
+# how the UIs name things on this system
+HOSTS_NAME = "/etc/hosts"
+KS_LABEL = "Kernel kill-switch"
+KS_TOOL = "nftables"
+KS_BY = "the kernel"
 HOSTS_BEGIN = "# BEGIN claude-lock (direct access to Claude blocked; only via Throne proxy)"
 HOSTS_END = "# END claude-lock"
 ASKPASS = Path(__file__).with_name("askpass.py")
@@ -26,7 +35,8 @@ class OpError(RuntimeError):
 
 def run(cmd: list[str], timeout: float = 15, input: str | None = None, env=None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input, env=env)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, input=input, env=env)
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: not found")
     except subprocess.TimeoutExpired:
@@ -35,6 +45,70 @@ def run(cmd: list[str], timeout: float = 15, input: str | None = None, env=None)
 
 def out(cmd: list[str], timeout: float = 15) -> str:
     return run(cmd, timeout).stdout.strip()
+
+
+def self_cmd() -> list[str]:
+    """The command that runs this very install, whatever PATH says."""
+    mine = Path(sys.executable).with_name("claude-lock")
+    return [str(mine) if mine.exists() else (shutil.which("claude-lock") or str(HOME / ".local/bin/claude-lock"))]
+
+
+# ---------- processes and locks ----------
+def pid_alive(pid: int) -> bool:
+    return bool(pid) and os.path.exists(f"/proc/{pid}")
+
+
+def proc_state(pid: int) -> str:
+    """One letter as in /proc/PID/stat; "T" is stopped (frozen). Empty when the process is gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return ""
+
+
+def proc_cwd(pid: int) -> str:
+    try:
+        return os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return ""
+
+
+def proc_started(pid: int) -> float:
+    try:
+        return os.stat(f"/proc/{pid}").st_mtime
+    except OSError:
+        return 0
+
+
+def lock_fd(fd: int) -> None:
+    """Take the file lock or raise BlockingIOError at once. The kernel drops it if we die."""
+    import fcntl
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def unlock_fd(fd: int) -> None:
+    import fcntl
+    fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def arm_cancel(handler) -> None:
+    """From now on interrupt(our pid) raises in this process: handler runs in the main thread."""
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)          # closing the terminal must not cut it short
+
+
+def interrupt(pid: int) -> bool:
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def spawn(cmd: list[str], log, new_session: bool = True) -> None:
+    """Start our own background process; it outlives the window that asked for it."""
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=new_session,
+                     close_fds=True)
 
 
 # ---------- root ----------
@@ -74,7 +148,7 @@ def sudo_ok(cmd: list[str], what: str, input: str | None = None) -> None:
 # ---------- /etc/hosts ----------
 def hosts_blocked() -> bool:
     try:
-        return HOSTS_BEGIN in HOSTS.read_text()
+        return HOSTS_BEGIN in files.read_text(HOSTS)
     except OSError:
         return False
 
@@ -86,7 +160,7 @@ def hosts_block(names: list[str], state_dir: Path) -> None:
     (state_dir / "hosts.before-lock").write_text(text)
     block = [HOSTS_BEGIN] + [ln for h in names for ln in (f"0.0.0.0 {h}", f":: {h}")] + [HOSTS_END]
     new = text.rstrip("\n") + "\n\n" + "\n".join(block) + "\n"
-    sudo_ok(["tee", str(HOSTS)], "Blocking direct Claude access in /etc/hosts", new)
+    sudo_ok(["tee", str(HOSTS)], f"Blocking direct Claude access in {HOSTS_NAME}", new)
 
 
 def hosts_unblock() -> None:
@@ -104,13 +178,13 @@ PROXY_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
 
 def settings_proxy(path: Path) -> str | None:
     try:
-        return json.loads(path.read_text()).get("env", {}).get("HTTPS_PROXY")
+        return json.loads(files.read_text(path)).get("env", {}).get("HTTPS_PROXY")
     except (OSError, ValueError):
         return None
 
 
 def settings_env(path: Path, add: bool, proxy: str = "", no_proxy: str = "") -> None:
-    d = json.loads(path.read_text()) if path.exists() else {}
+    d = json.loads(files.read_text(path)) if path.exists() else {}
     env = d.setdefault("env", {})
     if add:
         env.update(HTTPS_PROXY=proxy, HTTP_PROXY=proxy, NO_PROXY=no_proxy)
@@ -120,8 +194,8 @@ def settings_env(path: Path, add: bool, proxy: str = "", no_proxy: str = "") -> 
         if not env:
             d.pop("env")
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
-    tmp.replace(path)
+    files.write_text(tmp, json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+    files.replace(tmp, path)
 
 
 # ---------- Claude processes ----------
@@ -204,7 +278,7 @@ class ProxyCheck:
 
 def proxy_check(proxy: str, url: str, timeout: float = 6) -> ProxyCheck:
     """Any HTTP answer from the URL through the proxy counts as working."""
-    r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--noproxy", "",
+    r = run([*CURL, "-s", "-o", os.devnull, "-w", "%{http_code} %{time_total}", "--noproxy", "",
              "--max-time", str(timeout), "-x", proxy, url], timeout + 3)
     try:
         code, t = r.stdout.split()
@@ -269,6 +343,26 @@ def wifi_iface() -> str | None:
     return None
 
 
+def vpn_ips() -> list[str]:
+    """Our addresses on private networks a phone may share with us: Tailscale, ZeroTier, WireGuard."""
+    res = []
+    for line in out(["ip", "-4", "-o", "addr"]).splitlines():
+        parts = line.split()
+        if len(parts) > 3 and parts[1].startswith(("tailscale", "zt", "wg")):
+            res.append(parts[3].split("/")[0])
+    return res
+
+
+def no_conns_note(profile) -> str:
+    """Why the Claude traffic line may be empty although traffic flows (Windows only)."""
+    return ""
+
+
+def phone_port(port: int, on: bool) -> str:
+    """Open the API's port in the computer's own firewall; returns a note for the user (Windows only)."""
+    return ""
+
+
 def iface_up(iface: str) -> bool:
     return "inet " in out(["ip", "-4", "-o", "addr", "show", "dev", iface])
 
@@ -298,7 +392,7 @@ def resolve(host: str, proxy: str | None = None, ttl: int = 600) -> set[str]:
     except ValueError:
         pass
     try:
-        cache = json.loads(_DNS_CACHE.read_text())
+        cache = json.loads(files.read_text(_DNS_CACHE))
     except (OSError, ValueError):
         cache = {}
     hit = cache.get(host)
@@ -307,7 +401,7 @@ def resolve(host: str, proxy: str | None = None, ttl: int = 600) -> set[str]:
     ips: set[str] = set()
     if proxy:
         for rr in ("A", "AAAA"):
-            r = run(["curl", "-s", "--noproxy", "", "-x", proxy, "--max-time", "5", "-H", "accept: application/dns-json",
+            r = run([*CURL, "-s", "--noproxy", "", "-x", proxy, "--max-time", "5", "-H", "accept: application/dns-json",
                      f"https://cloudflare-dns.com/dns-query?name={host}&type={rr}"], 8)
             try:
                 ips |= {a["data"] for a in json.loads(r.stdout).get("Answer", []) if a.get("type") in (1, 28)}
@@ -325,7 +419,7 @@ def resolve(host: str, proxy: str | None = None, ttl: int = 600) -> set[str]:
         cache[host] = {"t": time.time(), "ips": sorted(ips)}
         try:
             _DNS_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            _DNS_CACHE.write_text(json.dumps(cache))
+            files.write_text(_DNS_CACHE, json.dumps(cache))
         except OSError:
             pass
         return ips
@@ -508,8 +602,13 @@ class Exit:
 
 def exit_check(proxy: str, url: str) -> Exit:
     """Cloudflare's trace, fetched exactly the way Claude goes out: the IP and country Claude sees."""
-    r = run(["curl", "-s", "--noproxy", "", "--max-time", "8", "-x", proxy, url], 12)
+    r = run([*CURL, "-s", "--noproxy", "", "--max-time", "8", "-x", proxy, url], 12)
     kv = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
     if not kv.get("ip"):
         return Exit(False, error=r.stderr.strip() or f"curl exit {r.returncode}")
     return Exit(True, kv["ip"], kv.get("loc", ""), kv.get("colo", ""))
+
+
+# ---------- Windows ----------
+if WINDOWS:                                   # the same functions, spoken to Windows instead of Linux
+    from .winsys import *  # noqa: E402,F403

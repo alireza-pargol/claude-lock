@@ -17,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Sparkline, Static, Switch
 from textual.widgets.option_list import Option
 
-from . import __version__, sessions
+from . import __version__, sessions, system
 from .core import Controller, Snapshot, events
 from .system import OpError
 
@@ -399,7 +399,7 @@ class ClaudeLockTUI(App):
                         yield Static("[b]LAN only[/]  [dim](e)[/]", classes="sw-text", id="t-lan")
                     with Horizontal(classes="switchrow"):
                         yield Switch(id="sw-ks")
-                        yield Static("[b]Kernel kill-switch[/]  [dim](x)[/]", classes="sw-text", id="t-ks")
+                        yield Static(f"[b]{system.KS_LABEL}[/]  [dim](x)[/]", classes="sw-text", id="t-ks")
                     yield Static("", id="profile")
                 with Vertical(classes="card", id="live"):
                     yield Static("", id="live-body")
@@ -504,10 +504,10 @@ class ClaudeLockTUI(App):
         sl.disabled = not s.throne_installed
         sw.disabled = not (sl.value or s.wifi_lock)
         se.disabled = not (sl.value or s.wifi_lock)
-        ks = ("[green]on[/] · the kernel rejects any packet that tries to reach Anthropic directly" if s.killswitch
+        ks = (f"[green]on[/] · {system.KS_BY} rejects any packet that tries to reach Anthropic directly" if s.killswitch
               else "[yellow]missing[/] · press x to load it again" if s.ks_wanted and s.killswitch is False
-              else "[dim]off · nftables rule that blocks leaks even if an app ignores the proxy[/]")
-        self.query_one("#t-ks", Static).update(f"[b]Kernel kill-switch[/]  [dim](x)[/]\n{ks}")
+              else f"[dim]off · {system.KS_TOOL} rule that blocks leaks even if an app ignores the proxy[/]")
+        self.query_one("#t-ks", Static).update(f"[b]{system.KS_LABEL}[/]  [dim](x)[/]\n{ks}")
         lock_sub = {"on": "[green]on[/] · pinned, blocked direct, watchdog armed",
                     "partial": "[yellow]partly on[/] · toggle off and on to repair",
                     "off": "[dim]off · Claude uses any route[/]"}[s.lock_state]
@@ -551,7 +551,7 @@ class ClaudeLockTUI(App):
             rows.append(line("bad", "Proxy", f"down · {s.proxy.error}"))
         total = sum(s.claude_conns.values())
         if not total:
-            rows.append(line("off", "Claude traffic", "no open connections now"))
+            rows.append(line("off", "Claude traffic", "no open connections now" + system.no_conns_note(prof)))
         else:
             parts = ", ".join(f"{n} via {k or 'default route'}" for k, n in s.claude_conns.items())
             if s.wifi_lock:
@@ -687,6 +687,8 @@ class ClaudeLockTUI(App):
     # ---------- actions ----------
     def _sudo_ready(self) -> bool:
         """Ask for the sudo password on the real terminal once, before an action needs it."""
+        if system.WINDOWS:                   # Windows asks by itself, in its own dialog
+            return True
         if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
             return True
         with self.suspend():
@@ -787,7 +789,7 @@ class ClaudeLockTUI(App):
                 else:
                     self._reset_switches()
             self.push_screen(Confirm("Turn the Claude lock off?",
-                                     "Claude will use any route again, /etc/hosts is restored and the watchdog stops.",
+                                     f"Claude will use any route again, {system.HOSTS_NAME} is restored and the watchdog stops.",
                                      "Turn off", danger=True), go)
 
     def action_toggle_wifi(self, want: bool | None = None) -> None:
