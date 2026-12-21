@@ -2,7 +2,7 @@ name: claude_lock
 description: Claude Lock for the phone — watch and control the lock on your computer, and check this phone's Claude route.
 publish_to: none
 # Keep in step with claudelock/__init__.py: scripts/version.sh sets both.
-version: 1.2.1+10201
+version: 1.2.2+10202
 
 environment:
   sdk: ^3.5.0
