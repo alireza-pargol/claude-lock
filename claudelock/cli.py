@@ -179,10 +179,9 @@ def do_update(check: bool) -> int:
     r = subprocess.run(["git", "-C", str(src), "pull", "--ff-only"], text=True)
     if r.returncode != 0:
         return r.returncode
-    if system.WINDOWS:                     # a new process: this one must let go of the files being replaced
-        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(src / "install.ps1"),
-                          "-WaitFor", str(os.getpid())])
-        return 0
+    if system.WINDOWS:
+        return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                               str(src / "install.ps1")]).returncode
     return subprocess.run([str(src / "install.sh")]).returncode
 
 

@@ -310,5 +310,70 @@ def follow_supervisor() -> None:
     threading.Thread(target=wait, daemon=True).start()
 
 
+# ---------- for install.ps1 ----------
+def updated() -> int:
+    """New code is in place: point the tasks at it, and restart what is running."""
+    from . import config
+    cfg = config.load() if config.CONFIG_FILE.exists() else None
+    for name, (title, *_x) in UNITS.items():
+        on = active(name)
+        if refresh(name):
+            print(f"> {title} task now runs this install")
+        if not on:
+            continue
+        if title == "watchdog":
+            check = system.proxy_check(cfg.proxy, cfg.check_url, 8) if cfg else None
+            if not check or not check.ok:
+                print("> the proxy is not answering right now: watchdog NOT restarted. "
+                      "Sign out and in once it is live, or switch the lock off and on")
+                continue
+        svc("restart", name)
+        print(f"> {title} restarted on the new code")
+    return 0
+
+
+def uninstall() -> int:
+    from . import winadmin
+    if active("claude-lock.service") or system.hosts_blocked() or winadmin.rule_text(winadmin.KS_RULE):
+        print("x the lock is still on: run 'claude-lock off' first")
+        return 1
+    svc("disable", "--now", *UNITS)
+    if note := system.phone_port(0, False):
+        print(f"> note{note}")
+    return 0
+
+
+def tag_shortcut(path: str) -> int:
+    """Write our app id into the Start menu shortcut (what the taskbar and notifications go by)."""
+    import ctypes
+    from ctypes import wintypes as W
+    from uuid import UUID
+
+    from .winsys import AUMID
+    ole, shell = ctypes.OleDLL("ole32"), ctypes.OleDLL("shell32")
+
+    class Key(ctypes.Structure):
+        _fields_ = [("fmt", ctypes.c_byte * 16), ("pid", W.DWORD)]
+
+    class Variant(ctypes.Structure):
+        _fields_ = [("vt", W.USHORT), ("r", W.USHORT * 3), ("text", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+    iid = (ctypes.c_byte * 16).from_buffer_copy(UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le)       # IPropertyStore
+    key = Key((ctypes.c_byte * 16).from_buffer_copy(UUID("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3").bytes_le), 5)     # AppUserModel.ID
+    ole.CoInitialize(None)
+    store = ctypes.c_void_p()
+    shell.SHGetPropertyStoreFromParsingName(ctypes.c_wchar_p(path), None, 2, iid, ctypes.byref(store))        # read and write
+    table = ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+
+    def call(i, *types):
+        return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(table[i])
+    call(6, ctypes.POINTER(Key), ctypes.POINTER(Variant))(store, key, Variant(vt=31, text=AUMID))      # SetValue, VT_LPWSTR
+    call(7)(store)                                     # Commit
+    ctypes.WINFUNCTYPE(W.ULONG, ctypes.c_void_p)(table[2])(store)
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1] in ("--updated", "--uninstall", "--shortcut"):
+        sys.exit({"--updated": updated, "--uninstall": uninstall,
+                  "--shortcut": lambda: tag_shortcut(sys.argv[2])}[sys.argv[1]]())
     supervise(sys.argv[1])

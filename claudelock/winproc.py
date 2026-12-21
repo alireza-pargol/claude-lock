@@ -158,7 +158,16 @@ def throne_args(p: psutil.Process) -> list[str]:
         args = p.cmdline()[1:]
     except GONE:
         return []
-    return [a for a in args if not a.startswith("-wait_pid") and a != "-tray"]
+    args = [a for a in args if not a.startswith("-wait_pid") and a != "-tray"]
+    i = args.index("-appdata") + 1 if "-appdata" in args else 0
+    if 0 < i < len(args) and not args[i].startswith("-") and not os.path.isabs(args[i]):
+        try:                                           # relative to where it was started; it works in <that>\config now
+            here = Path(p.cwd())
+            if (here / "throne.db").exists():
+                args[i] = str(here.parent)
+        except GONE:
+            pass
+    return args
 
 
 def throne_commands() -> list[tuple[str, list[str]]]:

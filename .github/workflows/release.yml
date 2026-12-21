@@ -111,3 +111,6 @@ jobs:
             installed with SideStore / AltStore.
 
             **Linux**: `git pull && ./install.sh` in your claude-lock folder (or `claude-lock update`).
+
+            **Windows**: `claude-lock update`. First time: download the source zip below, unpack it to a folder
+            it can stay in, and double-click `install.cmd`.

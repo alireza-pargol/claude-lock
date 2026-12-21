@@ -6,7 +6,8 @@ never let it leak out over another one.
 
 - **Pin** Claude to one [Throne](https://github.com/throneproj/Throne) profile, optionally to one
   network card (Claude on Wi-Fi and the rest on the LAN, or the other way round).
-- **Block** every other way out: `/etc/hosts` and a kernel kill-switch (nftables).
+- **Block** every other way out: the hosts file and a kill-switch (nftables on Linux, Windows
+  Firewall on Windows).
 - **Freeze** every Claude session the moment the route drops, and let it carry on by itself when
   the route is back. Sessions that had to be closed are **reopened and told to continue**.
 - **See** everything live: proxy, exit country, sessions in detail, 24 h stability, activity.
@@ -15,7 +16,7 @@ never let it leak out over another one.
 
 | | |
 |---|---|
-| **Desktop app** (GTK 4 / libadwaita) | *Claude Lock* in the app menu, or `claude-lock` |
+| **Desktop app** (Linux: GTK 4 / libadwaita, Windows: Qt) | *Claude Lock* in the app or Start menu, or `claude-lock` |
 | **Terminal UI** (Textual) — for SSH and servers | `claude-lock tui` (opens by itself without a display) |
 | **CLI** — for scripts | `claude-lock status`, `on`, `off`, `lan on`, `sessions`, `resume` … |
 | **Phone app** (Android, iOS) | [latest release](https://github.com/alireza-pargol/claude-lock/releases/latest) |
@@ -40,10 +41,13 @@ never let it leak out over another one.
 13. [Troubleshooting](#13-troubleshooting)
 14. [Update and uninstall](#14-update-and-uninstall)
 15. [Development](#15-development)
+16. [Windows](#16-windows)
 
 ---
 
 ## 1. Install on Linux
+
+On Windows, go to [section 16](#16-windows); sections 2 to 11 apply there too.
 
 Needs Python ≥ 3.11 and [Throne](https://github.com/throneproj/Throne) with a working profile for
 Claude. The desktop app also needs GTK 4 and libadwaita ≥ 1.5:
@@ -383,13 +387,19 @@ claudelock/api.py        the phone API
 claudelock/telegram.py   the bot
 claudelock/gui.py, tui.py, cli.py    the three faces
 scripts/icon.py          the icon: one SVG, rendered for desktop, Android and iOS
+claudelock/winsys.py     system.py's functions for Windows (it replaces them at import)
+claudelock/winadmin.py   the short list of jobs that run as administrator
+claudelock/winproc.py, winapi.py, winthrone.py    processes, Windows calls, Throne on Windows
+claudelock/winsvc.py     background services as scheduled tasks
+claudelock/wincon.py     resumed sessions in a console window, and their approval prompts
+claudelock/gui_win.py, qt_widgets.py    the desktop app for Windows
 claudelock/rules.json    domains, hosts, ranges, countries: shared by every part
 mobile/                  the Flutter phone app
 ```
 
 A new feature is a method on `Controller` (wrapped in `self._op(...)` if it changes Throne), added
 to `OPS` if the UIs start it in the background, plus a row in `gui.py`, a key in `tui.py` and a
-subcommand in `cli.py`.
+subcommand in `cli.py`. A new row in `gui.py` also goes into `gui_win.py`.
 
 **Tests** — every action, a full simulated outage (drop → freeze → kill → back → reopen), the
 phone API (pairing, pinned TLS, tokens) and the bot, against a **copy** of Throne's database with
@@ -400,10 +410,17 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 cd mobile && flutter test
 ```
 
+On Windows, `tests/test_windows.py` does the same with a made-up database. Freezing, killing, cancel,
+the approval prompts and the service supervisor run for real there, on dummy programs it starts itself:
+
+```powershell
+& "$HOME\.local\share\claude-lock\venv\Scripts\python.exe" tests\test_windows.py
+```
+
 **One version everywhere, one release**:
 
 ```bash
-scripts/version.sh 1.3.0          # Linux app + phone app; copies rules.json into the phone build
+scripts/version.sh 1.3.0          # computer app + phone app; copies rules.json into the phone build
 git commit -am "Release 1.3.0" && git tag v1.3.0 && git push --follow-tags
 ```
 
@@ -411,6 +428,70 @@ The tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml): i
 versions and rules agree, builds the signed APK and an unsigned IPA, and publishes the release.
 The Android signing key comes from the repository secrets `ANDROID_KEYSTORE_B64` and
 `ANDROID_KEYSTORE_PASSWORD`: keep the same key forever, or phones cannot update.
+
+## 16. Windows
+
+The same app, commands and settings as on Linux, for Windows 10 and 11 (64-bit). The phone app pairs
+with it in the same way.
+
+### Install
+
+Needs Python ≥ 3.11 (`winget install Python.Python.3.13`) and Throne with a working profile.
+
+```powershell
+git clone https://github.com/alireza-pargol/claude-lock.git
+cd claude-lock
+.\install.cmd
+```
+
+Without git: download the source zip, unpack it to a folder it can stay in (the app runs from there),
+and double-click `install.cmd`. Behind a filter, set `HTTPS_PROXY` to your proxy first. It installs for
+your user only, asks for no administrator rights and turns nothing on. Update with `claude-lock update`,
+remove with `claude-lock off` and `.\install.cmd -Uninstall`.
+
+Throne is found by itself, wherever it runs from. **Pick the profile first** (*Profile → Change*), then
+switch the lock on.
+
+### What is different
+
+| On Linux | On Windows |
+|---|---|
+| sudo password | the administrator prompt (UAC), at most once per action |
+| `/etc/hosts` | `C:\Windows\System32\drivers\etc\hosts`, restored to the byte |
+| nftables kill-switch | outbound rule *Claude Lock kill-switch* in Windows Firewall |
+| systemd user services | scheduled tasks *Claude Lock watchdog*, *phone* and *telegram*, started at sign-in |
+| `SIGSTOP` / `SIGCONT` | the process is suspended and resumed |
+| NetworkManager metric | the interface metric of the network card |
+| tmux for resumed sessions | their own terminal window, read and answered in the same way |
+| `journalctl` | `~\.local\state\claude-lock\watchdog.log` (*menu → Watchdog log*) |
+
+Settings and state live in the same places under your user folder: `~\.config\claude-lock` and
+`~\.local\state\claude-lock`. Four settings have other defaults:
+
+| Key | Default | |
+|---|---|---|
+| `throne_dir`, `throne_db` | `""` | empty: find Throne by itself |
+| `route_profile_id` | `0` | the route profile Throne is using right now |
+| `profile_id` | `0` | none until you pick one |
+| `resume_in` | `"auto"` | your default terminal; `"wt"`: a Windows Terminal tab; `"console"`: the classic window |
+
+The bot's `telegram_forward` command runs in PowerShell: read the message with `$env:TG_TEXT`.
+
+### Good to know
+
+- **Throne in TUN mode runs as administrator**, so every action that restarts it shows a prompt.
+  Actions from the phone or the bot cannot answer one; they are refused with the reason. For the same
+  reason a backup profile takes over by itself only while Throne runs without administrator rights.
+- **Throne reconnects after a restart only if it remembers its profile.** If its proxy was up before,
+  Claude Lock turns on Throne's option to remember the last profile, or it would come back without one.
+- **Claude Code started as administrator cannot be frozen or killed** from a normal window. Start it
+  normally.
+- **Killing a session ends it at once**, with the shells and MCP servers it started: Windows has no
+  polite signal for console programs. The conversation is on disk and can be resumed.
+- **Claude traffic** lists TCP connections only. Profiles over UDP (Hysteria, TUIC, WireGuard) show
+  none; the *Proxy* and *Exit* rows still prove the route.
+- **The kill-switch needs Windows Firewall switched on.** If another firewall replaced it, the switch
+  tells you that the rule is not enforced.
 
 ---
 

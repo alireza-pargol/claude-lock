@@ -389,6 +389,36 @@ def processes():
     ok(wait(lambda: b.poll() is not None) and not sessions.FROZEN.exists(), "ended too, frozen list cleared")
     system.claude_pids = lambda: []
 
+    print("Throne is asked to quit, and started again as it was")
+    app = TMP / "throne.py"
+    app.write_text(f"""
+import sys
+from PySide6.QtWidgets import QApplication, QWidget
+app = QApplication(sys.argv)
+w = QWidget()
+w.setWindowTitle('claude-lock test')
+if '-tray' not in sys.argv:
+    w.showMinimized()
+w.winId()
+app.commitDataRequest.connect(lambda m: open({str(TMP / 'saved')!r}, 'w').close())
+app.aboutToQuit.connect(lambda: open({str(TMP / 'quit')!r}, 'w').close())
+print('up', flush=True)
+app.exec()
+""", encoding="utf-8")
+    fake = dummy(f"import runpy, sys; sys.argv = ['x']; runpy.run_path({str(app)!r}, run_name='__main__')", stdout=subprocess.PIPE)
+    fake.stdout.readline()
+    real_throne = winproc.throne
+    family = [psutil.Process(fake.pid), *psutil.Process(fake.pid).children(recursive=True)]
+    winproc.throne = lambda name="throne.exe": [x for x in family if x.is_running()] if name == "throne.exe" else []
+    t0 = time.monotonic()
+    winproc.throne_stop()
+    ok((TMP / "quit").exists() and time.monotonic() - t0 < 5, "it quit by itself and could save its state, nothing was forced")
+    winproc.throne = real_throne
+    fake = SimpleNamespace(cmdline=lambda: ["Throne.exe", "-wait_pid=44", "-tray", "-appdata", "data"], cwd=lambda: str(db.parent))
+    ok(winproc.throne_args(fake) == ["-appdata", str(db.parent.parent)], "its options are kept, a relative data folder made absolute")
+    winadmin.rule_text = lambda n: "RemoteIP:   160.79.104.0-160.79.105.255,2607:6bc0::/48\nGrouping: 12:30"
+    ok(winsys._ks_covers(["160.79.104.0/23", "2607:6BC0::/48"]) and not winsys._ks_covers(["8.8.8.0/24"]), "the firewall rule is read however Windows writes it")
+
     print("which programs are Claude Code")
     H = str(Path.home())
     for path, yes in ((H + r"\.local\bin\claude.exe", 1), (H + r"\.local\bin\claude.exe.old.1766", 1), (H + r"\.local\share\claude\versions\2.1.9", 1),

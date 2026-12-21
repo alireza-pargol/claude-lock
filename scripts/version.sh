@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One version for every part of Claude Lock (Linux app, phone app, releases).
+# One version for every part of Claude Lock (computer app, phone app, releases).
 #   scripts/version.sh            show it
 #   scripts/version.sh 1.3.0      set it everywhere, and copy the shared rules into the phone app
 set -euo pipefail

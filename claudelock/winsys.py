@@ -426,8 +426,19 @@ def phone_port(port: int, on: bool) -> str:
 
 # ---------- kill-switch ----------
 def _ks_covers(ranges: list[str]) -> bool:
-    text = winadmin.rule_text(winadmin.KS_RULE).lower()
-    return bool(text) and all(r.lower() in text for r in ranges)
+    """The rule is there and holds every range. Compared as networks: Windows may write them differently."""
+    import ipaddress
+    have = []
+    for t in re.findall(r"[0-9a-fA-F:.]+(?:[/-][0-9a-fA-F:.]+)?", winadmin.rule_text(winadmin.KS_RULE)):
+        try:
+            if "-" in t:
+                have += ipaddress.summarize_address_range(*map(ipaddress.ip_address, t.split("-")))
+            else:
+                have.append(ipaddress.ip_network(t, strict=False))
+        except (ValueError, TypeError):
+            continue
+    want = [ipaddress.ip_network(r, strict=False) for r in ranges]
+    return bool(have) and all(any(w.version == h.version and w.subnet_of(h) for h in have) for w in want)
 
 
 def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
