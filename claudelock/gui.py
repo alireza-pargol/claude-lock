@@ -1,11 +1,14 @@
 """Claude Lock desktop app (GTK 4 + libadwaita)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 import gi
 
@@ -16,11 +19,20 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
+from . import sessions  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
 
 APP_ID = "io.github.alirezapargol.ClaudeLock"
 POLL = 3  # seconds
+
+
+def _code_stamp() -> float:
+    """Newest change to Claude Lock's own code: tells a long-running window it was updated."""
+    try:
+        return max(f.stat().st_mtime for f in Path(__file__).parent.glob("*.py"))
+    except (OSError, ValueError):
+        return 0.0
 
 CSS = """
 .hero {
@@ -358,6 +370,8 @@ class Window(Adw.ApplicationWindow):
         self.snap: Snapshot | None = None
         self.updating = False
         self.pending: dict = {}        # background action id → the switch values it is bringing about
+        self.session_ops: dict[str, tuple[int, str]] = {}   # action id → (pid, "Freezing…")
+        self.sessions_busy = False
         self.intent: dict = {}         # what the user asked for while it runs (shown at once)
         self.watching = False
         self.last_poll = 0.0
@@ -416,6 +430,7 @@ class Window(Adw.ApplicationWindow):
         self.toasts.set_child(tv)
         self.set_content(self.toasts)
 
+        self.code_stamp = _code_stamp()
         self.poll_now()
         GLib.timeout_add_seconds(POLL, self._tick)
         GLib.timeout_add_seconds(1, self._clock)
@@ -797,8 +812,33 @@ class Window(Adw.ApplicationWindow):
         threading.Thread(target=self._poll, daemon=True).start()
 
     def _tick(self):
+        if _code_stamp() != self.code_stamp and not self.pending:
+            # Claude Lock was updated under us: an old window would misread what the new code does
+            # (e.g. a cgroup-frozen session shown as working). Start again on the new code.
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         self.poll_now()
         return True
+
+    def refresh_sessions(self):
+        """Re-read only the sessions (milliseconds, no network) and redraw: freeze, thaw, busy/idle
+        show up at once instead of waiting for the next full status check."""
+        if self.sessions_busy or not self.snap:
+            return
+        self.sessions_busy = True
+
+        def work():
+            try:
+                live, fz = sessions.live(), sessions.frozen_state()
+            except Exception:
+                live = None
+            GLib.idle_add(done, live, fz if live is not None else None)
+
+        def done(live, fz):
+            self.sessions_busy = False
+            if live is not None and self.snap:
+                self.render(dataclasses.replace(self.snap, sessions=live, frozen=fz))
+            return False
+        threading.Thread(target=work, daemon=True).start()
 
     def _poll(self):
         try:
@@ -811,6 +851,7 @@ class Window(Adw.ApplicationWindow):
     def _clock(self):
         if self.snap:
             self.wtitle.set_subtitle(f"Updated {ago(self.snap.at)}")
+        self.refresh_sessions()
         return True
 
     # ---------- rendering ----------
@@ -1054,7 +1095,8 @@ class Window(Adw.ApplicationWindow):
             self.prompt_rows.append(frame)
 
     def render_sessions(self, s: Snapshot):
-        key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt) for x in s.sessions]
+        doing = {pid: what for pid, what in self.session_ops.values()}
+        key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt, doing.get(x.pid)) for x in s.sessions]
         frozen = any(x.frozen for x in s.sessions)
         self.b_freeze.set_label("Unfreeze all" if frozen else "Freeze all")
         self.b_freeze.set_sensitive(bool(s.sessions))
@@ -1070,7 +1112,8 @@ class Window(Adw.ApplicationWindow):
                                     subtitle=GLib.markup_escape_text(f"{x.short_cwd} · {x.where}"))
                 r.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic" if x.where == "terminal"
                                        else "text-editor-symbolic"))
-                r.add_suffix(badge("frozen", "blue") if x.frozen else badge("working", "amber")
+                r.add_suffix(badge(doing[x.pid].lower().rstrip("…") + "…", "blue") if x.pid in doing
+                             else badge("frozen", "blue") if x.frozen else badge("working", "amber")
                              if x.status == "busy" else badge("idle", "green") if x.status == "idle" else badge("?"))
                 det = [("Folder", x.short_cwd), ("Where", f"{x.where} · PID {x.pid}"),
                        ("Session", x.id or "—"), ("Started", ago(x.started) if x.started else "—")]
@@ -1088,16 +1131,18 @@ class Window(Adw.ApplicationWindow):
                     rr.add_css_class("property")
                     r.add_row(rr)
                 acts = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=6, margin_bottom=6, margin_end=12)
-                fz = Gtk.Button(label="Unfreeze" if x.frozen else "Freeze")
-                fz.connect("clicked", lambda _b, pid=x.pid, f=x.frozen: self.act(
-                    self.ctl.thaw_session if f else self.ctl.freeze_session, pid))
+                fz = Gtk.Button(label=doing.get(x.pid) or ("Unfreeze" if x.frozen else "Freeze"))
+                fz.set_sensitive(x.pid not in doing)
+                fz.connect("clicked", lambda _b, pid=x.pid, f=x.frozen: self.session_act(
+                    self.ctl.thaw_session if f else self.ctl.freeze_session, pid,
+                    "Unfreezing…" if f else "Freezing…"))
                 acts.append(fz)
                 op = Gtk.Button(label="Open folder")
                 op.connect("clicked", lambda _b, c=x.cwd: Gio.AppInfo.launch_default_for_uri(
                     Gio.File.new_for_path(c).get_uri(), None))
                 kl = Gtk.Button(label="Kill")
                 kl.add_css_class("destructive-action")
-                kl.connect("clicked", lambda _b, pid=x.pid: self.act(self.ctl.kill_session, pid))
+                kl.connect("clicked", lambda _b, pid=x.pid: self.session_act(self.ctl.kill_session, pid, "Killing…"))
                 acts.append(op)
                 acts.append(kl)
                 r.add_row(acts)
@@ -1328,6 +1373,16 @@ class Window(Adw.ApplicationWindow):
             self.watching = True
             GLib.timeout_add(400, self._watch_ops)
 
+    def session_act(self, fn, pid: int, what: str):
+        """A per-session action: say what is happening on that row at once, then run it."""
+        before = set(self.pending)
+        self.act(fn, pid)
+        for oid in set(self.pending) - before:
+            self.session_ops[oid] = (pid, what)
+        self.session_key = None
+        if self.snap:
+            self.render(self.snap)
+
     def _watch_ops(self):
         from .core import _op_busy
         b = _op_busy()
@@ -1346,8 +1401,11 @@ class Window(Adw.ApplicationWindow):
                         self.intent.pop(k, None)
                 if not r.get("cancelled"):
                     self.toast(("✓ " if r["ok"] else "✗ ") + r["msg"], 5 if r["ok"] else 9)
+                if self.session_ops.pop(oid, None):
+                    self.session_key = None
                 changed = True
         if changed:
+            self.refresh_sessions()
             self.ctl.cfg = config.load()                 # the action may have changed settings
             self.ctl.throne.cfg = self.ctl.cfg
             self.fo_key = None

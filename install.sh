@@ -91,5 +91,13 @@ if [ -f "$UNIT" ]; then
   fi
 fi
 
+# The phone API and the Telegram bot are long-running too: put them on the new code (they never
+# touch the route, so this is safe even while the proxy is down). The desktop window restarts itself.
+for u in claude-lock-api.service claude-lock-bot.service; do
+  if systemctl --user is-active --quiet "$u"; then
+    systemctl --user restart "$u" && say "$u restarted on the new code"
+  fi
+done
+
 case ":$PATH:" in *":$BIN:"*) ;; *) say "add $BIN to your PATH";; esac
 say "done. Open 'Claude Lock' from the app menu, or run: claude-lock (GUI), claude-lock tui, claude-lock status"

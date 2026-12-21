@@ -1,6 +1,7 @@
 """Claude Lock terminal UI (Textual). Works over SSH and on servers without a desktop."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import time
@@ -16,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Sparkline, Static, Switch
 from textual.widgets.option_list import Option
 
-from . import __version__
+from . import __version__, sessions
 from .core import Controller, Snapshot, events
 from .system import OpError
 
@@ -431,6 +432,18 @@ class ClaudeLockTUI(App):
     def _clock(self) -> None:
         if self.snap:
             self.sub_title = f"v{__version__} · updated {ago(self.snap.at)}"
+            self.poll_sessions()
+
+    @work(thread=True, exclusive=True, group="sessions")
+    def poll_sessions(self) -> None:
+        """Only the sessions (milliseconds, no network): freeze, thaw, busy/idle show at once."""
+        try:
+            live, fz = sessions.live(), sessions.frozen_state()
+        except Exception:
+            return
+        snap = self.snap
+        if snap:
+            self.call_from_thread(self.render_snap, dataclasses.replace(snap, sessions=live, frozen=fz))
 
     @work(thread=True, exclusive=True, group="poll")
     def poll(self) -> None:
