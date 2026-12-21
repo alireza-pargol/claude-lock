@@ -3,6 +3,7 @@ background actions, so whoever knows one knows the other."""
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import os
 import subprocess
 import sys
@@ -17,15 +18,24 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, system
+from . import __version__, config, sessions, system
 from .config import CONFIG_FILE, STATE_DIR
 from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, Expander, Glyph, Group, Hero, Row, Spin, StatusRow, Stepper,
                          SwitchRow, UptimeChart, button, icon_button, label, qss)
 from .system import OpError
+from .winproc import popen_detached
 from .winsys import AUMID, SYS32
 
 POLL = 3  # seconds
+
+
+def _code_stamp() -> float:
+    """Newest change to Claude Lock's own code: tells a long-running window it was updated."""
+    try:
+        return max(f.stat().st_mtime for f in Path(__file__).parent.glob("*.py"))
+    except (OSError, ValueError):
+        return 0.0
 
 
 def ago(t: float) -> str:
@@ -211,7 +221,10 @@ class Window(QMainWindow):
         self.snap: Snapshot | None = None
         self.pending: dict = {}        # background action id → the switch values it is bringing about
         self.intent: dict = {}         # what the user asked for while it runs (shown at once)
+        self.session_ops: dict[str, tuple[int, str]] = {}   # action id → (pid, "Freezing…")
+        self.sessions_busy = False
         self.polling = False
+        self.code_stamp = self.code_seen = _code_stamp()
         self.phone_at = self.stab_at = 0.0
         self.session_key = self.int_key = self.prompt_key = self.fo_key = self.dev_key = self.tg_key = self.ev_key = None
         self.session_rows: list = []
@@ -293,7 +306,7 @@ class Window(QMainWindow):
         self.ops = QTimer(self, interval=400)
         self.ops.timeout.connect(self._watch_ops)
         self.tick = QTimer(self, interval=POLL * 1000)
-        self.tick.timeout.connect(self.poll_now)
+        self.tick.timeout.connect(self._tick)
         self.tick.start()
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self._clock)
@@ -481,6 +494,41 @@ class Window(QMainWindow):
         self.polling = True
         threading.Thread(target=self._poll, daemon=True).start()
 
+    def _tick(self) -> None:
+        """Claude Lock was updated under us: an old window would misread what the new code does, so
+        start again on it, once the files have stopped changing."""
+        now, before = _code_stamp(), self.code_seen
+        self.code_seen = now
+        if now and now == before != self.code_stamp and not self.pending:
+            self.tick.stop()
+            return self.restart()
+        self.poll_now()
+
+    def restart(self) -> None:
+        self.server.close()                            # or the new window would only wake this one up
+        popen_detached([system.python(window=True), "-I", "-m", "claudelock.gui_win"])
+        QApplication.quit()
+
+    def refresh_sessions(self) -> None:
+        """Re-read only the sessions (milliseconds, no network) and redraw: freeze, thaw, busy/idle
+        show up at once instead of waiting for the next full status check."""
+        if self.sessions_busy or not self.snap:
+            return
+        self.sessions_busy = True
+
+        def work():
+            try:
+                found = sessions.live(), sessions.frozen_state()
+            except Exception:  # noqa: BLE001  (the full check reports what is wrong)
+                found = None
+            self.later(done, found)
+
+        def done(found):
+            self.sessions_busy = False
+            if found and self.snap:
+                self.render(dataclasses.replace(self.snap, sessions=found[0], frozen=found[1]))
+        threading.Thread(target=work, daemon=True).start()
+
     def _poll(self) -> None:
         try:
             s = self.ctl.snapshot()
@@ -498,6 +546,7 @@ class Window(QMainWindow):
     def _clock(self) -> None:
         if self.snap:
             self.wtitle.setText(f"Updated {ago(self.snap.at)}")
+        self.refresh_sessions()
 
     # ---------- rendering ----------
     def render(self, s: Snapshot) -> None:
@@ -696,7 +745,8 @@ class Window(QMainWindow):
         n = len(s.sessions)
         self.g_sessions.set_desc(f"{n} running" if n else "None running")
         self.g_sessions.card.setVisible(bool(n))
-        key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt) for x in s.sessions]
+        doing = {pid: what for pid, what in self.session_ops.values()}
+        key = [(x.pid, x.status, x.frozen, x.label, x.context, x.last_prompt, doing.get(x.pid)) for x in s.sessions]
         if key != self.session_key:
             self.session_key = key
             opened = {pid for pid, r in self.session_rows if r.open}
@@ -704,7 +754,7 @@ class Window(QMainWindow):
                 self.g_sessions.rows.drop(r)
             self.session_rows = []
             for x in s.sessions:
-                r = self._session(x)
+                r = self._session(x, doing.get(x.pid, ""))
                 r.expand(x.pid in opened)
                 self.session_rows.append((x.pid, self.g_sessions.rows.add(r)))
 
@@ -727,8 +777,8 @@ class Window(QMainWindow):
         for r, d in self.int_rows:
             r.set_sub(f"{d.get('cwd', '').replace(str(Path.home()), '~', 1)} · {d.get('why', '')} · {ago(d.get('killed', 0))}")
 
-    def _session(self, x) -> Expander:
-        tag = Badge("frozen", "blue") if x.frozen else Badge("working", "amber") if x.status == "busy" else \
+    def _session(self, x, doing: str) -> Expander:
+        tag = Badge(doing.lower(), "blue") if doing else Badge("frozen", "blue") if x.frozen else Badge("working", "amber") if x.status == "busy" else \
             Badge("idle", "green") if x.status == "idle" else Badge("?")
         r = Expander(x.label, f"{x.short_cwd} · {x.where}", "terminal" if x.where == "terminal" else "edit", tag)
         det = [("Folder", x.short_cwd), ("Where", f"{x.where} · PID {x.pid}"), ("Session", x.id or "—"),
@@ -750,10 +800,12 @@ class Window(QMainWindow):
         h = QHBoxLayout(w)
         h.setContentsMargins(14, 8, 12, 8)
         h.addStretch()
-        h.addWidget(button("Unfreeze" if x.frozen else "Freeze", lambda pid=x.pid, f=x.frozen: self.act(
-            self.ctl.thaw_session if f else self.ctl.freeze_session, pid)))
+        fz = button(doing or ("Unfreeze" if x.frozen else "Freeze"), lambda pid=x.pid, f=x.frozen: self.session_act(
+            self.ctl.thaw_session if f else self.ctl.freeze_session, pid, "Unfreezing…" if f else "Freezing…"))
+        fz.setEnabled(not doing)
+        h.addWidget(fz)
         h.addWidget(button("Open folder", lambda c=x.cwd: self.open_folder(c)))
-        h.addWidget(button("Kill", lambda pid=x.pid: self.act(self.ctl.kill_session, pid), "red"))
+        h.addWidget(button("Kill", lambda pid=x.pid: self.session_act(self.ctl.kill_session, pid, "Killing…"), "red"))
         r.rows.add(w)
         return r
 
@@ -958,6 +1010,16 @@ class Window(QMainWindow):
             self.render(self.snap)
         self.ops.start()
 
+    def session_act(self, fn, pid: int, what: str) -> None:
+        """A per-session action: say what is happening on that row at once, then run it."""
+        before = set(self.pending)
+        self.act(fn, pid)
+        for oid in set(self.pending) - before:
+            self.session_ops[oid] = (pid, what)
+        self.session_key = None
+        if self.snap:
+            self.render(self.snap)
+
     def _watch_ops(self) -> None:
         b = _op_busy()
         if b:
@@ -973,8 +1035,11 @@ class Window(QMainWindow):
                         self.intent.pop(k, None)
                 if not r.get("cancelled"):
                     self.toast(("✓ " if r["ok"] else "✗ ") + r["msg"], 5 if r["ok"] else 9)
+                if self.session_ops.pop(oid, None):
+                    self.session_key = None
                 changed = True
         if changed:
+            self.refresh_sessions()
             self.ctl.cfg = config.load()                 # the action may have changed settings
             self.ctl.throne.cfg = self.ctl.cfg
             self.fo_key = None
@@ -1144,8 +1209,8 @@ def main() -> None:
             return
     paint_theme(app)
     win = Window()
+    win.server = server = QLocalServer(app)
     app.styleHints().colorSchemeChanged.connect(lambda _s: restyle(app, win))
-    server = QLocalServer(app)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     if not shot:
         server.listen(name)

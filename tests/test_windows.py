@@ -2,6 +2,8 @@
 file in a temp folder, and every administrator job, scheduled task and Throne restart recorded instead of
 done. Freezing, ending, console reading, cancel and the services run for real, on dummy programs that
 this file starts itself. Run: python tests/test_windows.py [part]"""
+import dataclasses
+import itertools
 import json
 import os
 import shutil
@@ -640,9 +642,10 @@ def desktop_app():
 
     from claudelock import gui_win
     app = QApplication([])
+    ids = itertools.count()
     c.set_profile(7, log)
     ops: list = []
-    core.Controller.start_op = lambda self, name, args=(), kw=None, **k: ops.append((name, tuple(args), dict(kw or {}))) or f"op{len(ops)}"
+    core.Controller.start_op = lambda self, name, args=(), kw=None, **k: ops.append((name, tuple(args), dict(kw or {}))) or f"op{next(ids)}"
     core.Controller.op_result = lambda self, oid: {"state": "done", "ok": True, "msg": "done"}
     S = sessions.Session
     system.links = lambda: [WIFI, LAN]
@@ -654,6 +657,7 @@ def desktop_app():
         prompts=[{"id": "claude-x", "key": "k", "label": "x", "question": "Run?", "options": ["1. Yes"]}],
         telegram={"token": "1…2", "has_token": True, "chats": ["4"], "bot": "b"})
     core.Controller.snapshot = lambda self: demo
+    sessions.live = lambda: list(demo.sessions)
     w = gui_win.Window()
     w.show()
 
@@ -705,10 +709,26 @@ def desktop_app():
     ok(ex.head.title.text() == "<b>A & B</b>" and ex.head.title.textFormat() == Qt.TextFormat.PlainText, "session names are shown as they are")
     tap(ex.head)
     ok(ex.open, "a session opens its details")
+    def row():
+        return w.session_rows[0][1]
+    done = core.Controller.op_result
+    core.Controller.op_result = lambda self, oid: {"state": "running"}
     find(ex, "Freeze").click()
-    ok(pressed("freeze_session", 11), "Freeze one")
-    find(ex, "Kill").click()
-    ok(pressed("kill_session", 11), "Kill one")
+    ok(row().open and not find(row(), "Freezing…").isEnabled() and any(b.text() == "freezing…" for b in row().findChildren(gui_win.Badge)),
+       "the row says Freezing… at once")
+    ok(ops[-1] == ("freeze_session", (11,), {}), "Freeze one")
+    core.Controller.op_result = done
+    demo.sessions[0].frozen = True
+    ok(settle(lambda: not w.pending and any(b.text() == "Unfreeze" for b in row().findChildren(QPushButton))), "then Unfreeze")
+    ops.clear()
+    find(row(), "Unfreeze").click()
+    ok(find(row(), "Unfreezing…") and pressed("thaw_session", 11), "Unfreeze one")
+    w.tick.stop()                                  # no full check from here: the sessions refresh by themselves
+    demo.sessions = [dataclasses.replace(demo.sessions[0], frozen=False, status="idle")]
+    ok(settle(lambda: any(b.text() == "idle" for b in row().findChildren(gui_win.Badge)), 3), "a session's state shows within a second or so")
+    w.tick.start()
+    find(row(), "Kill").click()
+    ok(find(row(), "Killing…") and pressed("kill_session", 11), "Kill one")
     w.session_key = None
     w.render(demo)
     ok(w.session_rows[0][1].open, "details stay open when the list is drawn again")
@@ -763,6 +783,21 @@ def desktop_app():
     w.sw_lock.sw.click()
     ok(not w.sw_lock.sw.isChecked(), "an action that cannot start puts its switch back")
     gui_win.restyle(app, w)
+    started: list = []
+    gui_win.popen_detached = started.append
+    w.server = SimpleNamespace(close=lambda: started.append("closed"))
+    w.tick.stop()
+    w._tick()
+    ok(not started, "no restart while the code is unchanged")
+    real, gui_win._code_stamp = gui_win._code_stamp, lambda: w.code_stamp + 5
+    w._tick()
+    ok(not started, "an update may still be copying files: wait")
+    w.pending["x"] = {}
+    w._tick()
+    ok(not started, "no restart in the middle of an action")
+    w.pending.clear()
+    w._tick()
+    ok(started == ["closed", [system.python(window=True), "-I", "-m", "claudelock.gui_win"]] and real() > 0, "the window starts again on the updated code")
     demo.profile, demo.throne_installed, demo.links, demo.sessions, demo.telegram = None, False, [], [], {}
     demo.proxy = system.ProxyCheck(False, None, 0, "timed out")
     w.show_poll(demo)

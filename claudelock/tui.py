@@ -456,6 +456,8 @@ class ClaudeLockTUI(App):
 
     # ---------- rendering ----------
     def render_snap(self, s: Snapshot) -> None:
+        if not self.query("#hero"):          # quitting: a check that was still running comes in late
+            return
         self.snap = s
         cfg = self.ctl.cfg
         level, title, detail = s.health
