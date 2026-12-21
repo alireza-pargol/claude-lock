@@ -27,6 +27,7 @@ settings = TMP / "settings.json"
 settings.write_text(json.dumps({"model": "x", "env": {"FOO": "1"}}))
 
 calls = []
+ORIG_SUDO = system.sudo
 system.HOSTS = hosts
 system.kill_claude = lambda: (_ for _ in ()).throw(AssertionError("kill_claude must not run in tests"))
 # never touch a real process: no Claude PIDs exist as far as the code can tell, signals are recorded
@@ -381,6 +382,81 @@ txt = c.answer(["help"])
 ok("/cl sessions" in txt, "help text lists the commands")
 c.telegram_forget()
 ok(not telegram.DEFAULT_ENV.exists() and not c.cfg.telegram, "remove: token deleted, alerts off")
+
+print("phone API: pairing, pinned TLS, tokens, actions")
+from claudelock import api  # noqa: E402
+import hashlib as _hl, http.client as _hc, socket as _so, ssl as _ssl, threading as _th, urllib.parse as _up  # noqa: E401,E402
+core.PHONE_SERVICE_FILE = TMP / "claude-lock-api.service"
+ok(str(api.API_DIR).startswith(str(TMP)), "API files live in the test folder")
+api.addresses = lambda: ["127.0.0.1"]
+with _so.socket() as _s:
+    _s.bind(("127.0.0.1", 0))
+    c.cfg.api_port = _s.getsockname()[1]
+pd = c.phone_pair("Test phone")
+q = {k: v[0] for k, v in _up.parse_qs(_up.urlparse(pd["uri"]).query).items()}
+ok(pd["uri"].startswith("claudelock://pair?") and q["h"] == "127.0.0.1" and len(q["f"]) == 64, "QR link has host, port, fingerprint")
+ok(q["t"] not in api.DEVICES.read_text(), "only a hash of the token is stored")
+ok(oct(api.DEVICES.stat().st_mode & 0o777) == "0o600" and oct(api.KEY.stat().st_mode & 0o777) == "0o600",
+   "devices file and TLS key are private")
+ok(len(api.qr_png(pd["uri"])) > 500 and "█" in api.qr_text(pd["uri"]), "QR renders as PNG and as text")
+srv = api.ThreadingHTTPServer(("127.0.0.1", c.cfg.api_port), api.make_handler(c, api._Fails()))
+tls = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain(api.CERT, api.KEY)
+srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+_th.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def call(method, path, token=None, body=None):
+    ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE          # like the phone: trust only the pinned fingerprint
+    conn = _hc.HTTPSConnection("127.0.0.1", c.cfg.api_port, context=ctx, timeout=20)
+    conn.connect()
+    fp = _hl.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
+    h = {"Authorization": f"Bearer {token}"} if token else {}
+    data = json.dumps(body).encode() if body is not None else None
+    if data:
+        h["Content-Type"] = "application/json"
+    conn.request(method, path, body=data, headers=h)
+    r = conn.getresponse()
+    return fp, r.status, json.loads(r.read() or b"null")
+
+
+fp, code, d = call("GET", "/v1/ping")
+ok(code == 200 and fp == q["f"], "ping works and the certificate matches the pinned fingerprint")
+_, code, _ = call("GET", "/v1/status", "wrong-token")
+ok(code == 401, "a wrong token is refused")
+system.proxy_check = lambda *a, **k: system.ProxyCheck(True, 120.0, 404)
+_, code, st = call("GET", "/v1/status", q["t"])
+ok(code == 200 and "health" in st and "sessions" in st and "telegram" in st, f"status for the phone: {st['health']['title']}")
+ok(st["telegram"] is None or "token" not in st["telegram"], "the bot token never goes to the phone")
+_, code, rules = call("GET", "/v1/rules", q["t"])
+ok(code == 200 and "claude.ai" in rules["domains_suffix"], "shared rules served")
+_, code, hist = call("GET", "/v1/history", q["t"])
+ok(code == 200 and len(hist["hourly"]) == 24, "history served")
+fake_pids[:] = [7777]
+calls[:] = [x for x in calls if x[0] != "signal"]
+_, code, r = call("POST", "/v1/actions/freeze", q["t"], {})
+ok(code == 200 and r["ok"] and ("signal", 7777, signal.SIGSTOP) in calls, f"freeze from the phone: {r['message']}")
+_, code, r = call("POST", "/v1/actions/nope", q["t"], {})
+ok(code == 404, "unknown action refused")
+_, code, r = call("POST", "/v1/actions/resume", q["t"], {"id": "doesnotexist"})
+ok(code == 409 and not r["ok"], "a failing action returns its message")
+ok(any(e["kind"] == "phone" and "Test phone: freeze" in e["msg"] for e in core.events(20)), "phone actions are in the activity log")
+import subprocess as _sp  # noqa: E402
+saved_run, saved_sp = system.run, system.subprocess
+system.run = lambda cmd, *a, **k: _sp.CompletedProcess(cmd, 1, "", "sudo: a password is required")
+system.subprocess = __import__("types").SimpleNamespace(
+    run=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not prompt")), CompletedProcess=_sp.CompletedProcess)
+os.environ["CLAUDE_LOCK_NOPROMPT"] = "1"
+r = ORIG_SUDO(["true"])
+os.environ.pop("CLAUDE_LOCK_NOPROMPT")
+system.run, system.subprocess = saved_run, saved_sp
+ok(r.returncode == 1 and "sudo password on the computer" in r.stderr, "sudo never prompts for the API, it explains instead")
+c.phone_unpair(pd["device"]["id"])
+_, code, _ = call("GET", "/v1/status", q["t"])
+ok(code == 401, "after unpairing the token stops working")
+srv.shutdown()
 
 print(f"\nall good ({sum(1 for r in calls if r == ('throne', 'stop'))} mocked Throne restarts)")
 shutil.rmtree(TMP)

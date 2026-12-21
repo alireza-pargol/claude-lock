@@ -1,6 +1,7 @@
 """Settings: built-in defaults, overridden by ~/.config/claude-lock/config.toml."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
@@ -11,6 +12,11 @@ HOME = Path.home()
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "claude-lock"
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "claude-lock"
+RULES_FILE = Path(__file__).with_name("rules.json")
+RULES = json.loads(RULES_FILE.read_text())
+# list settings that come from rules.json: the config may only ADD to them, so a new domain in the
+# rules reaches every install (and the phone) even if an old config.toml copied the old list
+RULE_LISTS = ("domains_suffix", "hosts_names", "block_ranges", "blocked_countries")
 
 
 @dataclass
@@ -28,14 +34,8 @@ class Config:
     check_url: str = "https://api.anthropic.com/"
     no_proxy: str = ("localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,"
                      "192.168.0.0/16")
-    domains_suffix: list = field(default_factory=lambda: [
-        "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "clau.de"])
-    hosts_names: list = field(default_factory=lambda: [
-        "claude.ai", "www.claude.ai", "api.claude.ai", "downloads.claude.ai", "code.claude.com",
-        "claude.com", "www.claude.com", "platform.claude.com", "anthropic.com", "www.anthropic.com",
-        "api.anthropic.com", "console.anthropic.com", "statsig.anthropic.com",
-        "mcp-proxy.anthropic.com", "docs.anthropic.com", "support.anthropic.com",
-        "status.anthropic.com", "claudeusercontent.com"])
+    domains_suffix: list = field(default_factory=lambda: list(RULES["domains_suffix"]))
+    hosts_names: list = field(default_factory=lambda: list(RULES["hosts_names"]))
 
     # watchdog
     service: str = "claude-lock.service"
@@ -63,13 +63,16 @@ class Config:
     # exit check: where Claude's traffic really comes out (Cloudflare trace through the proxy)
     exit_check_url: str = "https://claude.ai/cdn-cgi/trace"
     exit_check_every: int = 300
-    blocked_countries: list = field(default_factory=lambda: [
-        "IR", "CN", "RU", "KP", "SY", "CU", "BY", "HK", "MO", "VE"])
+    blocked_countries: list = field(default_factory=lambda: list(RULES["blocked_countries"]))
     freeze_on_bad_exit: bool = True           # treat an exit in a blocked country like a dropped route
 
     # kernel kill-switch: nftables rejects any direct packet to Anthropic's API ranges
     kill_switch: bool = True
-    block_ranges: list = field(default_factory=lambda: ["160.79.104.0/23", "2607:6bc0::/48"])
+    block_ranges: list = field(default_factory=lambda: list(RULES["block_ranges"]))
+
+    # phone app: HTTPS API on this computer (pair with a QR code)
+    api_enabled: bool = False
+    api_port: int = 8743
 
     # Telegram: your own bot (set it up in the app or with `claude-lock telegram setup`)
     telegram: bool = False                    # send alerts
@@ -106,7 +109,10 @@ def load() -> Config:
         data = tomllib.loads(CONFIG_FILE.read_text())
         for f in fields(Config):
             if f.name in data:
-                setattr(cfg, f.name, data[f.name])
+                v = data[f.name]
+                if f.name in RULE_LISTS and isinstance(v, list):
+                    v = list(RULES[f.name]) + [x for x in v if x not in RULES[f.name]]
+                setattr(cfg, f.name, v)
     else:
         pid = _migrate_profile_id()
         if pid:
@@ -128,7 +134,15 @@ def _toml(v) -> str:
 def save(cfg: Config) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     lines = ["# claude-lock settings. Edit freely; missing keys use the built-in defaults.", ""]
-    lines += [f"{f.name} = {_toml(getattr(cfg, f.name))}" for f in fields(Config)]
+    for f in fields(Config):
+        v = getattr(cfg, f.name)
+        if f.name in RULE_LISTS:          # keep only what the user added; the rest comes from rules.json
+            extra = [x for x in v if x not in RULES[f.name]]
+            if not extra:
+                lines.append(f"# {f.name}: from rules.json; list extra entries here to add to them")
+                continue
+            v = extra
+        lines.append(f"{f.name} = {_toml(v)}")
     tmp = CONFIG_FILE.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n")
     tmp.replace(CONFIG_FILE)

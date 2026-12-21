@@ -273,6 +273,44 @@ class TelegramSetup(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class PhonePair(ModalScreen[bool]):
+    def __init__(self, ctl: Controller):
+        super().__init__()
+        self.ctl = ctl
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="tgdlg"):
+            yield Label("Pair a phone", id="dlg-title")
+            yield Label("Name of the phone")
+            yield Input("My phone", id="ph-name")
+            yield Static("", id="ph-qr")
+            with Horizontal(id="dlg-buttons"):
+                yield Button("Close", id="no")
+                yield Button("Show QR code", id="yes", variant="primary")
+
+    @on(Button.Pressed)
+    def pressed(self, e: Button.Pressed) -> None:
+        if e.button.id == "no":
+            self.dismiss(True)
+        else:
+            e.button.disabled = True
+            self.make()
+
+    @work(thread=True)
+    def make(self) -> None:
+        from .api import qr_text
+        try:
+            d = self.ctl.phone_pair(self.query_one("#ph-name", Input).value)
+            t = Text(qr_text(d["uri"]), style="white on black")
+            t.append(f"\n\nScan with Claude Lock on the phone · {', '.join(d['hosts'])} : {d['port']}", style="dim")
+        except Exception as e:
+            t = Text(f"✗ {e}", style="red")
+        self.app.call_from_thread(self.query_one("#ph-qr", Static).update, t)
+
+    def key_escape(self) -> None:
+        self.dismiss(True)
+
+
 class ClaudeLockTUI(App):
     TITLE = "Claude Lock"
     CSS = """
@@ -297,7 +335,7 @@ class ClaudeLockTUI(App):
     #sessions, #stability { margin: 0 1; height: auto; }
     #busy { dock: top; height: 1; background: #3584e4; color: white; text-style: bold; padding: 0 2; display: none; }
     #busy.on { display: block; }
-    Confirm, ProfilePicker, SessionPicker, TelegramSetup { align: center middle; }
+    Confirm, ProfilePicker, SessionPicker, TelegramSetup, PhonePair { align: center middle; }
     #tgdlg { width: 80; max-width: 95%; height: 90%; border: thick $accent; background: $panel; padding: 1 2; }
     #tgdlg Input { margin-bottom: 1; }
     #tg-msg { margin-top: 1; height: auto; }
@@ -318,6 +356,7 @@ class ClaudeLockTUI(App):
         Binding("R", "resume", "Resume"),
         Binding("K", "kill_one", "Kill one", show=False),
         Binding("g", "telegram", "Telegram"),
+        Binding("m", "phone", "Pair phone"),
         Binding("p", "profile", "Profile"),
         Binding("s", "sync", "Sync"),
         Binding("t", "restart_throne", "Restart Throne"),
@@ -781,6 +820,9 @@ class ClaudeLockTUI(App):
             elif v:
                 self.run_op(self.ctl.resume_session, v, sudo=False)
         self.push_screen(SessionPicker("Resume a session (Claude is told to continue)", items), picked)
+
+    def action_phone(self) -> None:
+        self.push_screen(PhonePair(self.ctl))
 
     def action_telegram(self) -> None:
         self.push_screen(TelegramSetup(self.ctl), lambda changed: changed and self.poll())

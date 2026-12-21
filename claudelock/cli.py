@@ -8,7 +8,7 @@ import sys
 import time
 
 from . import __version__
-from .core import KIND_NAME, Controller, Snapshot, events
+from .core import KIND_NAME, Controller, Snapshot, events, snapshot_json
 from .system import OpError
 
 try:
@@ -143,21 +143,37 @@ def show_history(c: Controller, hours: int) -> None:
     p()
 
 
-def snapshot_json(s: Snapshot) -> dict:
-    level, title, detail = s.health
-    pr = s.profile
-    return {
-        "health": {"level": level, "title": title, "detail": detail},
-        "lock": s.lock_state, "rule": s.rule, "hosts": s.hosts, "env": s.env,
-        "watchdog": {"active": s.watchdog_active, "enabled": s.watchdog_enabled},
-        "profile": pr and {"id": pr.id, "name": pr.name, "type": pr.type, "server": pr.server, "bound": pr.bound},
-        "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
-        "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
-        "frozen": s.frozen, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
-        "throne_running": s.throne_running, "default_iface": s.default_iface,
-        "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
-        "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
-    }
+def latest_release() -> str | None:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                "https://api.github.com/repos/alireza-pargol/claude-lock/releases/latest",
+                headers={"Accept": "application/vnd.github+json"}), timeout=10) as r:
+            return json.loads(r.read()).get("tag_name", "").lstrip("v") or None
+    except Exception:
+        return None
+
+
+def do_update(check: bool) -> int:
+    """The Linux app runs from its git folder (editable install): pull, then reinstall."""
+    import subprocess
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1]
+    new = latest_release()
+    p(f"This computer: [bold]{__version__}[/] · latest release: [bold]{new or 'unknown'}[/]")
+    if check:
+        return 0
+    if not (src / ".git").exists():
+        p(f"[red]✗ {src} is not a git checkout: download the release and run ./install.sh[/]")
+        return 1
+    if subprocess.run(["git", "-C", str(src), "status", "--porcelain", "--untracked-files=no"],
+                      capture_output=True, text=True).stdout.strip():
+        p("[yellow]Local changes in the code folder: commit or stash them first.[/]")
+        return 1
+    r = subprocess.run(["git", "-C", str(src), "pull", "--ff-only"], text=True)
+    if r.returncode != 0:
+        return r.returncode
+    return subprocess.run([str(src / "install.sh")]).returncode
 
 
 def run_action(fn, *args) -> None:
@@ -222,7 +238,13 @@ def main(argv=None) -> None:
     tg.add_argument("--proxy", help="proxy for Telegram itself, e.g. http://127.0.0.1:2080 ('' = none)")
     tg.add_argument("--listen", action=argparse.BooleanOptionalAction, default=None,
                     help="answer /cl commands (only one program can read a bot's messages)")
-    sub.add_parser("bot", help=argparse.SUPPRESS)            # the listener, run by claude-lock-bot.service
+    sub.add_parser("bot", help=argparse.SUPPRESS)
+    ph = sub.add_parser("phone", help="the phone app: pair a phone (QR code), list or remove devices")
+    ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair"])
+    ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id")
+    sub.add_parser("serve", help=argparse.SUPPRESS)
+    up = sub.add_parser("update", help="update this computer from GitHub (git pull + install)")
+    up.add_argument("--check", action="store_true", help="only say whether a newer release exists")          # the API, run by claude-lock-api.service            # the listener, run by claude-lock-bot.service
     tgc = sub.add_parser("tg", help=argparse.SUPPRESS)          # bot bridge: plain-text answer
     tgc.add_argument("words", nargs="*")
     dr = sub.add_parser("on-drop", help="what the watchdog does when the route drops")
@@ -382,6 +404,33 @@ def main(argv=None) -> None:
         if d["error"]:
             p(f" [red]✗ {d['error']}[/]")
         p()
+    elif a.cmd == "phone":
+        if a.action == "pair":
+            d = c.phone_pair(a.arg or "Phone")
+            from .api import qr_text
+            p("\n Scan this with the Claude Lock app on the phone (it is shown only once):\n")
+            print(qr_text(d["uri"]))
+            p(f"\n [dim]addresses {', '.join(d['hosts'])} · port {d['port']} · device {d['device']['id']}[/]")
+            p(" [dim]Outside home the phone needs a way back here: Tailscale (or another VPN between them).[/]\n")
+            return
+        if a.action in ("on", "off"):
+            run_action(lambda progress: c.phone_enable(a.action == "on", progress))
+        elif a.action == "unpair":
+            run_action(c.phone_unpair, a.arg or "")
+        d = c.phone_status()
+        p(f"\n Phone access  {'[green]● on[/]' if d['running'] else '[yellow]○ on, not running[/]' if d['enabled'] else '[dim]○ off[/]'}"
+          f"  [dim]port {d['port']} · {', '.join(d['addresses'])}[/]")
+        for x in d["devices"]:
+            p(f"  {x['id']}  [bold]{x['name']}[/]  [dim]paired {_ago(x['created'])} · "
+              f"last seen {_ago(x['last_seen']) if x['last_seen'] else 'never'} {x.get('last_ip') or ''}[/]")
+        if not d["devices"]:
+            p("  [dim]no phone paired: claude-lock phone pair \"My phone\"[/]")
+        p()
+    elif a.cmd == "update":
+        sys.exit(do_update(a.check))
+    elif a.cmd == "serve":
+        from .api import serve
+        serve(c)
     elif a.cmd == "bot":
         from .telegram import listen
         listen(c.cfg, c.answer)

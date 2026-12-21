@@ -1,0 +1,110 @@
+# One tag, one version, every platform: push vX.Y.Z (after scripts/version.sh X.Y.Z) and this builds
+# the phone app and publishes a GitHub Release with the APK (Android) and an unsigned IPA (iOS sideload).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          v=$(scripts/version.sh)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          grep -q "^version: $v+" mobile/pubspec.yaml || { echo "pubspec version differs from $v"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "tag ${GITHUB_REF_NAME} but the code says $v: run scripts/version.sh first"; exit 1
+          fi
+          cmp claudelock/rules.json mobile/assets/rules.json || { echo "rules differ: run scripts/version.sh"; exit 1; }
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
+            printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=claudelock\nkeyPassword=%s\n' \
+              "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > android/key.properties
+          else
+            echo "::warning::no signing key secret: the APK is debug-signed and cannot update an installed one"
+          fi
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - run: flutter build apk --release
+      - run: mv build/app/outputs/flutter-apk/app-release.apk "claude-lock-${{ needs.version.outputs.v }}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: mobile/claude-lock-*.apk
+
+  ios:
+    needs: version
+    runs-on: macos-latest
+    continue-on-error: true            # iOS is a bonus: never block the Android release
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - run: flutter build ios --release --no-codesign
+      - run: |
+          mkdir Payload && cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr "claude-lock-${{ needs.version.outputs.v }}-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: mobile/claude-lock-*.ipa
+
+  release:
+    needs: [version, android, ios]
+    if: always() && needs.android.result == 'success' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Claude Lock ${{ needs.version.outputs.v }}
+          files: out/**/*
+          body: |
+            **Android**: download `claude-lock-${{ needs.version.outputs.v }}.apk` on the phone and open it.
+            The app tells you when a newer version is out.
+
+            **iOS**: Apple does not allow installing from a link. The `-unsigned.ipa` (if present) can be
+            installed with SideStore / AltStore.
+
+            **Linux**: `git pull && ./install.sh` in your claude-lock folder (or `claude-lock update`).

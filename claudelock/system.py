@@ -43,6 +43,9 @@ def sudo(cmd: list[str], input: str | None = None, timeout: float = 120) -> subp
     r = run(["sudo", "-n", *cmd], timeout, input)
     if r.returncode == 0 or "password" not in r.stderr.lower():
         return r
+    if os.environ.get("CLAUDE_LOCK_NOPROMPT"):      # the phone API: never pop a dialog on an unattended screen
+        return subprocess.CompletedProcess(cmd, 1, "", "this needs your sudo password on the computer "
+                                                       "(run it there once, or 'sudo -v' in a terminal)")
     if sys.stdin.isatty() and not os.environ.get("CLAUDE_LOCK_GUI") and not os.environ.get("CLAUDE_LOCK_TUI"):
         try:
             p = subprocess.run(["sudo", *cmd], input=input, text=True, timeout=timeout,

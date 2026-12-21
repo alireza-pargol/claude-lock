@@ -89,6 +89,8 @@ claude-lock exit                   which IP and country Claude comes out of, rig
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock failover [ID…|off]     backup profiles, tried in order when the pinned one stays down
 claude-lock telegram setup|detect|test|on|off|listen|no-listen|forget   your own bot
+claude-lock phone [pair NAME|on|off|unpair ID]   the phone app: pair with a QR code, list devices
+claude-lock update [--check]       update this computer from GitHub
 claude-lock profile [ID|name]      list profiles, or switch Claude to one
 claude-lock sync                   adopt the profile picked in Throne's own window
 claude-lock restart-throne         restart Throne without tripping the watchdog
@@ -138,6 +140,32 @@ The token and chat IDs are kept in `~/.config/claude-lock/telegram.env` (mode 06
     `TG_CHAT`, `TG_ALLOWED`, `TG_UPDATE` as environment variables);
   - or leave listening off, keep your own program reading the bot, and let it call
     `claude-lock tg <words>` for the `/cl` messages (it prints the answer).
+
+## Phone app (Android, iOS)
+
+Watch and control the lock from the phone: status, sessions (freeze, kill, resume), live checks,
+stability, activity, profile switch. Its **This phone** tab checks where Claude and Claude Duet
+on the phone come out, and shows how to lock the phone's own VPN app (Throne for Android,
+sing-box, v2rayNG…) to the Claude profile.
+
+1. **Install**: open the latest [release](https://github.com/alireza-pargol/claude-lock/releases/latest)
+   on the phone and tap `claude-lock-X.Y.Z.apk` (Android). The app shows when a newer one is out.
+   iOS: Apple allows no install from a link; the unsigned `.ipa` works with SideStore / AltStore.
+2. **Pair**: on the computer *Phone → Pair a phone* (or `claude-lock phone pair "My phone"`),
+   then scan the QR code in the app.
+
+The phone talks straight to this computer over HTTPS (port 8743): no cloud, no website. The
+certificate is pinned from the QR code, each phone has its own token (stored only as a hash here,
+in the Keystore/Keychain there) and can be removed one by one. At home the same Wi-Fi is enough;
+outside, install Tailscale on both. Actions that need the sudo password are refused from the
+phone instead of opening a dialog on an unattended screen.
+
+## One version everywhere
+
+`scripts/version.sh X.Y.Z` sets the version of the Linux app and the phone app and copies
+`claudelock/rules.json` (the domains, hosts, IP ranges and countries every part uses) into the
+phone build. Pushing the tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds the APK and
+the IPA and publishes the release. `claude-lock update` updates this computer from GitHub.
 
 ## Settings
 

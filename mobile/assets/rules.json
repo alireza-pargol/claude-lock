@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "about": "Single source of truth for what Claude Lock pins and blocks. Used by the Linux app, sent to the phone app over the API, and bundled into the mobile build. Add a domain here once and every platform gets it.",
+  "domains_suffix": [
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "clau.de"
+  ],
+  "hosts_names": [
+    "claude.ai",
+    "www.claude.ai",
+    "api.claude.ai",
+    "downloads.claude.ai",
+    "code.claude.com",
+    "claude.com",
+    "www.claude.com",
+    "platform.claude.com",
+    "anthropic.com",
+    "www.anthropic.com",
+    "api.anthropic.com",
+    "console.anthropic.com",
+    "statsig.anthropic.com",
+    "mcp-proxy.anthropic.com",
+    "docs.anthropic.com",
+    "support.anthropic.com",
+    "status.anthropic.com",
+    "claudeusercontent.com"
+  ],
+  "block_ranges": [
+    "160.79.104.0/23",
+    "2607:6bc0::/48"
+  ],
+  "blocked_countries": [
+    "IR",
+    "CN",
+    "RU",
+    "KP",
+    "SY",
+    "CU",
+    "BY",
+    "HK",
+    "MO",
+    "VE"
+  ],
+  "apps": {
+    "android": [
+      "com.anthropic.claude"
+    ],
+    "note": "package names of Claude apps on the phone (for per-app routing); add Duet's once verified"
+  },
+  "check_url": "https://api.anthropic.com/",
+  "exit_check_url": "https://claude.ai/cdn-cgi/trace"
+}

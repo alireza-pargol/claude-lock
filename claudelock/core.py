@@ -31,6 +31,7 @@ EVENTS = STATE_DIR / "events.jsonl"
 WATCHDOG_STATE = STATE_DIR / "watchdog.json"
 SERVICE_FILE = Path.home() / ".config/systemd/user/claude-lock.service"
 BOT_SERVICE_FILE = Path.home() / ".config/systemd/user" / "claude-lock-bot.service"
+PHONE_SERVICE_FILE = Path.home() / ".config/systemd/user" / "claude-lock-api.service"
 
 Progress = Callable[[str], None]
 
@@ -186,6 +187,28 @@ class Snapshot:
         if self.direct:
             return "warn", "Direct traffic", f"{self.direct} connection(s) reach Anthropic without the proxy"
         return "ok", "Locked & live", ""
+
+
+def snapshot_json(s: Snapshot) -> dict:
+    """The snapshot as plain JSON: CLI --json, the API and the phone app."""
+    level, title, detail = s.health
+    pr = s.profile
+    return {
+        "health": {"level": level, "title": title, "detail": detail},
+        "lock": s.lock_state, "rule": s.rule, "hosts": s.hosts, "env": s.env,
+        "watchdog": {"active": s.watchdog_active, "enabled": s.watchdog_enabled},
+        "profile": pr and {"id": pr.id, "name": pr.name, "type": pr.type, "server": pr.server, "bound": pr.bound},
+        "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
+        "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
+        "frozen": s.frozen, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
+        "throne_running": s.throne_running, "default_iface": s.default_iface,
+        "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
+        "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
+        "link_name": s.link_name if s.wifi_lock else "", "busy": s.busy, "at": s.at,
+        "watchdog_view": dict(zip(("level", "text"), s.watchdog_view(config.load().interval))),
+        "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error")}
+        if s.telegram else None,
+    }
 
 
 def _op_busy() -> dict | None:
@@ -494,6 +517,50 @@ class Controller:
         if self.cfg.service and system.svc_active(self.cfg.service):
             system.svc("restart", self.cfg.service)
         return "Saved"
+
+    # ---------- phone ----------
+    def phone_status(self) -> dict:
+        from . import api
+        return {"enabled": self.cfg.api_enabled, "running": api.service_running(), "port": self.cfg.api_port,
+                "addresses": api.addresses(), "devices": [{k: d.get(k) for k in ("id", "name", "created", "last_seen",
+                                                                                 "last_ip")} for d in api.devices()]}
+
+    def phone_enable(self, on: bool = True, progress: Progress = _noop) -> str:
+        from . import api
+        unit = PHONE_SERVICE_FILE
+        if on:
+            api.ensure_cert()
+            mine = Path(sys.executable).with_name("claude-lock")
+            exe = str(mine) if mine.exists() else (shutil.which("claude-lock") or str(Path.home() / ".local/bin/claude-lock"))
+            text = api.service_file(exe)
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            if not unit.exists() or unit.read_text() != text:
+                unit.write_text(text)
+                system.svc("daemon-reload")
+            system.svc("enable", api.SERVICE)
+            system.svc("restart", api.SERVICE)
+        elif unit.exists():
+            system.svc("disable", "--now", api.SERVICE)
+        if self.cfg.api_enabled != on:
+            self.cfg.api_enabled = on
+            config.save(self.cfg)
+        event("phone", f"Phone access {'on' if on else 'off'}")
+        return f"Phone access {'on, port ' + str(self.cfg.api_port) if on else 'off'}"
+
+    def phone_pair(self, name: str = "Phone") -> dict:
+        from . import api
+        if not self.cfg.api_enabled or not api.service_running():
+            self.phone_enable(True)
+        d = api.pair(self.cfg, name)
+        event("phone", f"Paired {d['device']['name']}")
+        return d
+
+    def phone_unpair(self, dev_id: str, progress: Progress = _noop) -> str:
+        from . import api
+        if not api.unpair(dev_id):
+            raise OpError(f"No paired device {dev_id}")
+        event("phone", f"Removed device {dev_id}")
+        return "Device removed: its token no longer works"
 
     # ---------- Telegram ----------
     def telegram_status(self, check: bool = False) -> dict:

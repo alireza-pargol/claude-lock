@@ -399,6 +399,7 @@ class Window(Adw.ApplicationWindow):
         page.append(self.build_live())
         page.append(self.build_smart())
         page.append(self.build_stability())
+        page.append(self.build_phone())
         page.append(self.build_telegram())
         page.append(self.build_activity())
 
@@ -572,6 +573,118 @@ class Window(Adw.ApplicationWindow):
         self.stab_rows: list = []
         self.stab_at = 0.0
         return outer
+
+    def build_phone(self) -> Gtk.Widget:
+        self.g_phone = Adw.PreferencesGroup(title="Phone",
+                                            description="Watch and control this lock from the Claude Lock app on your "
+                                                        "phone. Direct and encrypted: no cloud, no website.")
+        self.sw_phone = Adw.SwitchRow(title="Phone access")
+        self.sw_phone.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
+        self.sw_phone.connect("notify::active", self.on_phone)
+        self.g_phone.add(self.sw_phone)
+        self.r_pair = Adw.ActionRow(title="Pair a phone", subtitle="Shows a QR code to scan with the app",
+                                    activatable=True)
+        self.r_pair.add_prefix(Gtk.Image(icon_name="list-add-symbolic"))
+        self.r_pair.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.r_pair.connect("activated", lambda *_: self.pair_dialog())
+        self.g_phone.add(self.r_pair)
+        self.dev_rows: list = []
+        self.dev_key = None
+        return self.g_phone
+
+    def render_phone(self):
+        threading.Thread(target=lambda: GLib.idle_add(self._show_phone, self.ctl.phone_status()), daemon=True).start()
+
+    def _show_phone(self, d):
+        self.updating = True
+        try:
+            self.sw_phone.set_active(d["enabled"])
+        finally:
+            self.updating = False
+        self.sw_phone.set_subtitle(
+            (f"Running · port {d['port']} · {', '.join(d['addresses'])}" if d["running"] else
+             "On, but the service is not running") if d["enabled"] else "Off: nothing listens for the phone")
+        key = [(x["id"], int(x["last_seen"] // 60)) for x in d["devices"]]
+        if key == self.dev_key:
+            return False
+        self.dev_key = key
+        for r in self.dev_rows:
+            self.g_phone.remove(r)
+        self.dev_rows = []
+        for x in d["devices"]:
+            seen = f"last seen {ago(x['last_seen'])}" + (f" from {x['last_ip']}" if x.get("last_ip") else "") \
+                if x["last_seen"] else "not connected yet"
+            r = Adw.ActionRow(title=GLib.markup_escape_text(x["name"]),
+                              subtitle=GLib.markup_escape_text(f"Paired {ago(x['created'])} · {seen}"))
+            r.add_prefix(Gtk.Image(icon_name="smartphone-symbolic"))
+            b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove this phone")
+            b.add_css_class("flat")
+            b.connect("clicked", lambda _b, i=x["id"]: self.act(self.ctl.phone_unpair, i))
+            r.add_suffix(b)
+            self.g_phone.add(r)
+            self.dev_rows.append(r)
+        return False
+
+    def on_phone(self, sw, _p):
+        if self.updating:
+            return
+        self.act(lambda progress: self.ctl.phone_enable(sw.get_active(), progress))
+
+    def pair_dialog(self):
+        dlg = Adw.Dialog(title="Pair a phone", content_width=420)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=12, margin_bottom=24,
+                      margin_start=24, margin_end=24)
+        grp = Adw.PreferencesGroup()
+        name = Adw.EntryRow(title="Name of the phone", text="My phone")
+        grp.add(name)
+        box.append(grp)
+        go = Gtk.Button(label="Show QR code", halign=Gtk.Align.CENTER)
+        go.add_css_class("suggested-action")
+        go.add_css_class("pill")
+        box.append(go)
+        pic = Gtk.Picture(visible=False, can_shrink=True, content_fit=Gtk.ContentFit.CONTAIN)
+        pic.set_size_request(300, 300)
+        box.append(pic)
+        hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False)
+        hint.add_css_class("dim-label")
+        box.append(hint)
+        tv.set_content(box)
+        dlg.set_child(tv)
+
+        def make(*_):
+            go.set_sensitive(False)
+
+            def work():
+                try:
+                    from .api import qr_png
+                    d = self.ctl.phone_pair(name.get_text())
+                    png = qr_png(d["uri"])
+                    GLib.idle_add(show, d, png, None)
+                except Exception as e:
+                    GLib.idle_add(show, None, None, str(e))
+            threading.Thread(target=work, daemon=True).start()
+
+        def show(d, png, err):
+            if err:
+                go.set_sensitive(True)
+                self.toast(f"✗ {err}")
+                return False
+            go.set_visible(False)
+            grp.set_sensitive(False)
+            pic.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
+            pic.set_visible(True)
+            hint.set_label("Open Claude Lock on the phone → Pair → scan this.\n"
+                           f"It reaches this computer at {', '.join(d['hosts'])}, port {d['port']}.\n"
+                           "The code works once per phone; close this window when done.")
+            hint.set_visible(True)
+            self.dev_key = None
+            self.render_phone()
+            return False
+        go.connect("clicked", make)
+        name.connect("entry-activated", make)
+        dlg.present(self)
 
     def build_telegram(self) -> Gtk.Widget:
         g = Adw.PreferencesGroup(title="Telegram",
@@ -775,6 +888,9 @@ class Window(Adw.ApplicationWindow):
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
         self.render_telegram(s)
+        if time.time() - getattr(self, "phone_at", 0) > 15:
+            self.phone_at = time.time()
+            self.render_phone()
         self.render_failover()
 
         # profile
@@ -863,7 +979,7 @@ class Window(Adw.ApplicationWindow):
         icons = {"down": "dialog-error-symbolic", "kill": "process-stop-symbolic", "up": "emblem-ok-symbolic",
                  "freeze": "media-playback-pause-symbolic", "resume": "media-playback-start-symbolic",
                  "failover": "network-vpn-symbolic", "exit": "mark-location-symbolic", "link": "network-wired-symbolic",
-                 "telegram": "mail-send-symbolic",
+                 "telegram": "mail-send-symbolic", "phone": "phone-symbolic",
                  "lock": "system-lock-screen-symbolic", "unlock": "changes-allow-symbolic",
                  "wifi": "network-wireless-symbolic", "profile": "network-vpn-symbolic",
                  "sync": "emblem-synchronizing-symbolic", "throne": "view-refresh-symbolic"}

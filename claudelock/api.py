@@ -1,0 +1,313 @@
+"""The phone's way in: a small HTTPS API on this computer. No cloud, no website.
+
+Pairing shows a QR code with this computer's addresses, a per-device token and the fingerprint of
+our own self-signed certificate; the phone pins that fingerprint, so nobody on the Wi-Fi can read or
+fake the traffic. Tokens are stored only as hashes and can be revoked one by one."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import socket
+import ssl
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
+
+from . import __version__, config, system
+from .config import CONFIG_DIR, RULES
+from .system import OpError
+
+API_DIR = CONFIG_DIR / "api"
+CERT = API_DIR / "cert.pem"
+KEY = API_DIR / "key.pem"
+DEVICES = API_DIR / "devices.json"
+SERVICE = "claude-lock-api.service"
+
+
+# ---------- certificate ----------
+def ensure_cert() -> None:
+    if CERT.exists() and KEY.exists():
+        return
+    API_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(API_DIR, 0o700)
+    r = system.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-days", "3650", "-nodes", "-subj", "/CN=claude-lock", "-keyout", str(KEY), "-out", str(CERT)], 30)
+    if r.returncode != 0:
+        raise OpError(f"Could not create the API certificate: {r.stderr.strip()}")
+    os.chmod(KEY, 0o600)
+
+
+def fingerprint() -> str:
+    ensure_cert()
+    der = ssl.PEM_cert_to_DER_cert(CERT.read_text())
+    return hashlib.sha256(der).hexdigest()
+
+
+# ---------- devices ----------
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def devices() -> list[dict]:
+    try:
+        return json.loads(DEVICES.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _save_devices(d: list[dict]) -> None:
+    API_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = DEVICES.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f, indent=1)
+    tmp.replace(DEVICES)
+
+
+def addresses() -> list[str]:
+    """Where the phone can reach us: LAN / Wi-Fi addresses, then Tailscale/ZeroTier if present."""
+    res = []
+    for l in system.links():
+        if l.connected and l.ip:
+            res.append(l.ip)
+    for line in system.out(["ip", "-4", "-o", "addr"]).splitlines():
+        parts = line.split()
+        if len(parts) > 3 and parts[1].startswith(("tailscale", "zt", "wg")):
+            ip = parts[3].split("/")[0]
+            if ip not in res:
+                res.append(ip)
+    return res
+
+
+def pair(cfg: config.Config, name: str) -> dict:
+    """Create a device and return what goes into the QR code (the token is shown only here)."""
+    token = secrets.token_urlsafe(32)
+    dev = {"id": secrets.token_hex(4), "name": name.strip() or "Phone", "hash": _hash(token),
+           "created": time.time(), "last_seen": 0, "last_ip": ""}
+    _save_devices(devices() + [dev])
+    hosts = addresses()
+    uri = (f"claudelock://pair?v=1&n={quote(socket.gethostname())}&h={quote(','.join(hosts))}"
+           f"&p={cfg.api_port}&t={token}&f={fingerprint()}&d={dev['id']}")
+    return {"device": dev, "uri": uri, "hosts": hosts, "port": cfg.api_port}
+
+
+def unpair(dev_id: str) -> bool:
+    d = devices()
+    left = [x for x in d if x["id"] != dev_id]
+    _save_devices(left)
+    return len(left) != len(d)
+
+
+def qr_text(data: str) -> str:
+    """The QR code drawn with half blocks, for terminals."""
+    import segno
+    m = [list(r) for r in segno.make(data, error="m").matrix]
+    q = 2
+    w = len(m[0]) + 2 * q
+    rows = [[0] * w for _ in range(q)] + [[0] * q + [int(bool(x)) for x in r] + [0] * q for r in m] + \
+           [[0] * w for _ in range(q + 1)]
+    out = []
+    for y in range(0, len(rows) - 1, 2):
+        line = ""
+        for x in range(w):
+            top, bot = rows[y][x], rows[y + 1][x]
+            # dark modules are drawn as background: light terminal blocks = white paper
+            line += {(0, 0): "█", (1, 1): " ", (1, 0): "▄", (0, 1): "▀"}[(top, bot)]
+        out.append(line)
+    return "\n".join(out)
+
+
+def qr_png(data: str, scale: int = 8) -> bytes:
+    import io
+
+    import segno
+    buf = io.BytesIO()
+    segno.make(data, error="m").save(buf, kind="png", scale=scale, border=3)
+    return buf.getvalue()
+
+
+# ---------- server ----------
+class _Fails:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hits: dict[str, list[float]] = {}
+
+    def blocked(self, ip: str) -> bool:
+        with self.lock:
+            now = time.time()
+            self.hits[ip] = [t for t in self.hits.get(ip, []) if now - t < 600]
+            return len(self.hits[ip]) >= 10
+
+    def add(self, ip: str) -> None:
+        with self.lock:
+            self.hits.setdefault(ip, []).append(time.time())
+
+
+def make_handler(ctl, fails: _Fails):
+    from .core import events, snapshot_json
+
+    seen_lock = threading.Lock()
+    last_write = {"t": 0.0}
+
+    actions = {
+        "freeze": lambda a: ctl.freeze_sessions(),
+        "thaw": lambda a: ctl.thaw_sessions(),
+        "kill": lambda a: ctl.kill_session(int(a["pid"])) if a.get("pid") else ctl.kill_sessions(),
+        "resume": lambda a: ctl.resume_session(a["id"]) if a.get("id") else ctl.resume_all(),
+        "exit": lambda a: _exit_msg(ctl.check_exit()),
+        "profile": lambda a: ctl.set_profile(int(a["id"])),
+        "sync": lambda a: ctl.sync(),
+        "restart-throne": lambda a: ctl.restart_throne(),
+        "lock": lambda a: ctl.lock_on() if a.get("on") else ctl.lock_off(),
+        "link": lambda a: ctl.link_on(a["kind"]) if a.get("kind") in ("wifi", "ethernet") else ctl.link_off(),
+        "killswitch": lambda a: ctl.killswitch_on() if a.get("on") else ctl.killswitch_off(),
+        "option": lambda a: ctl.set_option(**{k: v for k, v in a.items() if k in OPTION_KEYS}),
+    }
+
+    class H(BaseHTTPRequestHandler):
+        server_version = f"ClaudeLock/{__version__}"
+
+        def log_message(self, fmt, *args):     # quiet: the journal gets only real problems
+            pass
+
+        def _send(self, code: int, body) -> None:
+            data = json.dumps(body, ensure_ascii=False, default=str).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _auth(self) -> dict | None:
+            ip = self.client_address[0]
+            if fails.blocked(ip):
+                self._send(429, {"error": "Too many wrong tokens, try again in 10 minutes"})
+                return None
+            h = self.headers.get("Authorization", "")
+            tok = h[7:] if h.startswith("Bearer ") else ""
+            th = _hash(tok) if tok else ""
+            for d in devices():
+                if th and hmac.compare_digest(d["hash"], th):
+                    if time.time() - d.get("last_seen", 0) > 60:
+                        with seen_lock:
+                            all_ = devices()
+                            for x in all_:
+                                if x["id"] == d["id"]:
+                                    x["last_seen"], x["last_ip"] = time.time(), ip
+                            _save_devices(all_)
+                    return d
+            fails.add(ip)
+            time.sleep(1)
+            self._send(401, {"error": "Not paired (or the pairing was removed). Pair the phone again."})
+            return None
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            if u.path == "/v1/ping":
+                return self._send(200, {"app": "claude-lock", "version": __version__, "host": socket.gethostname()})
+            dev = self._auth()
+            if not dev:
+                return
+            try:
+                if u.path == "/v1/status":
+                    return self._send(200, snapshot_json(ctl.snapshot()))
+                if u.path == "/v1/events":
+                    return self._send(200, events(int(q.get("n", ["40"])[0])))
+                if u.path == "/v1/history":
+                    hours = int(q.get("hours", ["24"])[0])
+                    h = ctl.history(hours)
+                    ok = sum(d["ok"] for d in h)
+                    fail = sum(d["fail"] for d in h)
+                    ms = sorted(d["ms"] for d in h if d.get("ms"))
+                    return self._send(200, {
+                        "hourly": ctl.hourly(h, hours), "profiles": ctl.per_profile(h),
+                        "uptime": ok / (ok + fail) if ok + fail else None,
+                        "median_ms": ms[len(ms) // 2] if ms else None,
+                        "p95_ms": ms[min(len(ms) - 1, int(len(ms) * .95))] if ms else None,
+                        "drops": sum(1 for e in events(500) if e["kind"] == "down" and time.time() - e["t"] < hours * 3600)})
+                if u.path == "/v1/profiles":
+                    cur = ctl.pinned_id()
+                    return self._send(200, [{"id": p.id, "name": p.name, "group": p.group, "proto": p.proto,
+                                             "core": p.core, "server": p.server, "current": p.id == cur}
+                                            for p in ctl.throne.profiles()])
+                if u.path == "/v1/rules":
+                    return self._send(200, RULES)
+                if u.path == "/v1/settings":
+                    return self._send(200, {k: getattr(ctl.cfg, k) for k in OPTION_KEYS})
+                return self._send(404, {"error": "unknown path"})
+            except Exception as e:
+                traceback.print_exc()
+                return self._send(500, {"error": str(e)})
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            dev = self._auth()
+            if not dev:
+                return
+            try:
+                n = int(self.headers.get("Content-Length", 0) or 0)
+                body = json.loads(self.rfile.read(min(n, 65536)) or b"{}") if n else {}
+            except ValueError:
+                return self._send(400, {"error": "bad JSON"})
+            name = u.path.removeprefix("/v1/actions/")
+            fn = actions.get(name) if u.path.startswith("/v1/actions/") else None
+            if not fn:
+                return self._send(404, {"error": "unknown action"})
+            try:
+                msg = fn(body)
+                from .core import event
+                event("phone", f"{dev['name']}: {name} → {msg}")
+                return self._send(200, {"ok": True, "message": msg})
+            except OpError as e:
+                return self._send(409, {"ok": False, "message": str(e)})
+            except (KeyError, ValueError, TypeError) as e:
+                return self._send(400, {"ok": False, "message": f"bad request: {e}"})
+            except Exception as e:
+                traceback.print_exc()
+                return self._send(500, {"ok": False, "message": str(e)})
+
+    return H
+
+
+OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch")
+
+
+def _exit_msg(d: dict) -> str:
+    if not d.get("ok"):
+        raise OpError(f"Exit check failed: {d.get('error')}")
+    return f"Claude comes out in {d['country']} ({d['ip']})" + (" — a blocked region!" if d.get("bad") else "")
+
+
+def serve(ctl) -> None:
+    """Run the API (claude-lock-api.service). sudo never prompts from here: actions that need the
+    password say so instead of opening a dialog on an unattended screen."""
+    os.environ["CLAUDE_LOCK_NOPROMPT"] = "1"
+    ensure_cert()
+    srv = ThreadingHTTPServer(("0.0.0.0", ctl.cfg.api_port), make_handler(ctl, _Fails()))
+    srv.daemon_threads = True
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(CERT, KEY)
+    srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+    print(f"[claude-lock api] listening on :{ctl.cfg.api_port} ({', '.join(addresses())}), "
+          f"{len(devices())} paired device(s), fingerprint {fingerprint()[:16]}…", flush=True)
+    srv.serve_forever()
+
+
+def service_file(exe: str) -> str:
+    return ("[Unit]\nDescription=Claude Lock API for the phone app\nAfter=network-online.target\n\n"
+            f"[Service]\nType=simple\nExecStart={exe} serve\nRestart=always\nRestartSec=5\n\n"
+            "[Install]\nWantedBy=default.target\n")
+
+
+def service_running() -> bool:
+    return system.svc_active(SERVICE)
+
