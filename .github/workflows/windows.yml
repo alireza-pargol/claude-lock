@@ -1,0 +1,40 @@
+# The Windows app: its tests, and a real install and uninstall. Nothing is published from here.
+name: Windows
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore: ["mobile/**", "**.md"]
+  pull_request:
+    paths-ignore: ["mobile/**", "**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install as a user would
+        shell: cmd
+        run: call install.cmd
+      - name: Tests
+        shell: pwsh
+        run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_windows.py'
+      - name: Install over it, run it, uninstall
+        shell: pwsh
+        run: |
+          cmd /c install.cmd; if ($LASTEXITCODE) { exit 1 }
+          & "$env:USERPROFILE\.local\bin\claude-lock.exe" status; if ($LASTEXITCODE) { exit 1 }
+          cmd /c install.cmd -Uninstall; if ($LASTEXITCODE) { exit 1 }
+          if (Test-Path "$env:USERPROFILE\.local\bin\claude-lock.exe") { exit 1 }

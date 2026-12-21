@@ -63,7 +63,7 @@ class Throne:
         return self.cfg.db.exists()
 
     def _ro(self) -> sqlite3.Connection:
-        return sqlite3.connect(f"file:{self.cfg.db}?mode=ro", uri=True, timeout=5)
+        return sqlite3.connect(f"{self.cfg.db.absolute().as_uri()}?mode=ro", uri=True, timeout=5)
 
     def _rw(self) -> sqlite3.Connection:
         return sqlite3.connect(self.cfg.db, timeout=10)
@@ -86,17 +86,37 @@ class Throne:
     def profile(self, pid: int) -> Profile | None:
         return next((p for p in self.profiles() if p.id == pid), None)
 
+    def route_id(self, c: sqlite3.Connection) -> int:
+        """The route profile the Claude rule lives in: the configured one, or (0) the one Throne uses now,
+        which is the group's own route when the running profile's group has one."""
+        if self.cfg.route_profile_id:
+            return self.cfg.route_profile_id
+        s = {}
+        try:
+            s = dict(c.execute("select key, value from settings where key in ('current_route_id', 'remember_id')"))
+            r = c.execute("select g.route_id from groups g join profiles p on p.gid = g.id where p.id=?",
+                          (int(s.get("remember_id") or -1),)).fetchone()
+            if r and r[0] is not None and r[0] >= 0 and \
+                    c.execute("select 1 from route_profiles where id=?", (r[0],)).fetchone():
+                return r[0]
+        except (sqlite3.OperationalError, ValueError):        # an older Throne without these columns
+            pass
+        try:
+            return int(s.get("current_route_id") or 1)
+        except ValueError:
+            return 1
+
     def rule_profile_id(self) -> int | None:
         if not self.installed:
             return None
         with self._ro() as c:
             r = c.execute("select outbound_id from route_rules where route_profile_id=? and name=?",
-                          (self.cfg.route_profile_id, self.cfg.rule_name)).fetchone()
+                          (self.route_id(c), self.cfg.rule_name)).fetchone()
         return r[0] if r else None
 
     def route_profile_name(self) -> str:
         with self._ro() as c:
-            r = c.execute("select name from route_profiles where id=?", (self.cfg.route_profile_id,)).fetchone()
+            r = c.execute("select name from route_profiles where id=?", (self.route_id(c),)).fetchone()
         return r[0] if r else "?"
 
     def backup(self, tag: str, state_dir: Path) -> None:
@@ -116,8 +136,12 @@ class Throne:
                   (rp,))
 
     def rule_add(self, pid: int) -> None:
-        rp, name = self.cfg.route_profile_id, self.cfg.rule_name
+        name = self.cfg.rule_name
         with self._rw() as c:
+            rp = self.route_id(c)
+            if self._is_raw(c, rp):
+                raise OpError("Throne's active route profile is a raw JSON one, which ignores rules. "
+                              "Choose a normal route profile in Throne, then try again")
             if c.execute("select 1 from route_rules where route_profile_id=? and name=?", (rp, name)).fetchone():
                 c.execute("update route_rules set outbound_id=? where route_profile_id=? and name=?", (pid, rp, name))
                 return
@@ -129,15 +153,24 @@ class Throne:
                                  (rp,)).fetchone()[0] or 0) + 1
             else:
                 self._shift(c, rp, pos, 1)
-            cols = [r[1] for r in c.execute("pragma table_info(route_rules)")]
+            info = c.execute("pragma table_info(route_rules)").fetchall()
+            cols = [r[1] for r in info]
             tmpl = c.execute("select * from route_rules where route_profile_id=? and action='route' "
                              "order by rule_order limit 1", (rp,)).fetchone()
-            if tmpl is None:
+            if tmpl is not None:
+                row = dict(zip(cols, tmpl))
+            elif all(dflt is not None or not notnull or k in ("route_profile_id", "rule_order")
+                     for _i, k, _t, notnull, dflt, _pk in info):
+                row = {k: c.execute(f"select {dflt}").fetchone()[0] if dflt is not None else None
+                       for _i, k, _t, _n, dflt, _pk in info}      # an empty route profile: the table's defaults
+            else:
                 raise OpError("Throne route profile has no rule to copy the format from")
-            row = dict(zip(cols, tmpl))
             for k in cols:
                 if k.endswith("_json"):
                     row[k] = "[]"
+            # the copied rule may be switched off or narrowed to one network: ours must match always
+            row.update({k: v for k, v in (("disabled", 0), ("type", 0), ("network", ""), ("protocol", ""),
+                                          ("ip_version", "")) if k in cols})
             row.update(route_profile_id=rp, rule_order=pos, name=name, action="route", outbound_id=pid,
                        domain_suffix_json=json.dumps(self.cfg.domains_suffix), invert=0,
                        ip_is_private=0, source_ip_is_private=0)
@@ -145,13 +178,22 @@ class Throne:
                       [row[k] for k in cols])
 
     def rule_remove(self) -> None:
-        rp, name = self.cfg.route_profile_id, self.cfg.rule_name
+        name = self.cfg.rule_name
         with self._rw() as c:
-            r = c.execute("select rule_order from route_rules where route_profile_id=? and name=?", (rp, name)).fetchone()
-            if not r:
-                return
-            c.execute("delete from route_rules where route_profile_id=? and name=?", (rp, name))
-            self._shift(c, rp, r[0] + 1, -1)
+            # route_profile_id 0 follows Throne, so the rule may sit in a route profile used earlier
+            where, args = ("route_profile_id=? and name=?", (self.cfg.route_profile_id, name)) \
+                if self.cfg.route_profile_id else ("name=?", (name,))
+            for rp, order in c.execute(f"select route_profile_id, rule_order from route_rules where {where}", args).fetchall():
+                c.execute("delete from route_rules where route_profile_id=? and name=?", (rp, name))
+                self._shift(c, rp, order + 1, -1)
+
+    @staticmethod
+    def _is_raw(c, rp: int) -> bool:
+        try:
+            r = c.execute("select is_raw from route_profiles where id=?", (rp,)).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return bool(r and r[0])
 
     def bind(self, pid: int | None, iface: str = "") -> None:
         """Bind profile pid's outbound to iface and clear the binding everywhere else (pid=None: clear all)."""
@@ -179,6 +221,9 @@ class Throne:
                     c.execute("update profiles set outbound_json=? where id=?", (_jdump(o), i))
 
     # ---------- process ----------
+    def can_restart(self) -> None:
+        """Raise OpError when Throne could be stopped but not brought back (Windows: no admin rights)."""
+
     @staticmethod
     def running() -> bool:
         return system.run(["pgrep", "-x", "Throne"], 5).returncode == 0
@@ -213,3 +258,10 @@ class Throne:
                 return
             time.sleep(0.25)
         raise OpError(f"Throne started but port {self.cfg.proxy_port} did not open within 40 s")
+
+
+if system.WINDOWS:
+    from .winthrone import WindowsProcess  # noqa: E402
+
+    class Throne(WindowsProcess, Throne):          # noqa: F811
+        """The same Throne, stopped and started the Windows way."""

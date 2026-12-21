@@ -16,7 +16,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import system
+from . import files, system
 from .config import STATE_DIR, Config
 
 HOME = Path.home()
@@ -50,7 +50,8 @@ class Session:
 
     @property
     def where(self) -> str:
-        return "VS Code" if "vscode" in self.entrypoint else "terminal" if self.entrypoint in ("cli", "") else self.entrypoint
+        return "VS Code" if "vscode" in self.entrypoint else "terminal" if self.entrypoint in ("cli", "") \
+            else "desktop app" if self.entrypoint == "claude-desktop" else self.entrypoint
 
     @property
     def short_cwd(self) -> str:
@@ -98,7 +99,7 @@ def transcript_info(path: Path) -> dict:
     seen: set = set()
     last = None                                # the last user/assistant entry
     try:
-        with path.open(errors="replace") as f:
+        with path.open(encoding="utf-8", errors="replace") as f:
             for ln in f:
                 try:
                     d = json.loads(ln)
@@ -156,16 +157,20 @@ def _unfinished(d: dict | None) -> bool:
 # ---------- live sessions ----------
 def _meta(pid: int) -> dict:
     try:
-        return json.loads((SESSIONS_DIR / f"{pid}.json").read_text())
+        return json.loads(files.read_text(SESSIONS_DIR / f"{pid}.json"))
     except (OSError, ValueError):
         return {}
 
 
 def _proc_state(pid: int) -> str:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
-        return ""
+    return system.proc_state(pid)
+
+
+def _signal(pid: int, what: str) -> None:
+    """what: stop (freeze) | cont (thaw) | term | kill. Raises OSError when it did not work."""
+    if system.WINDOWS:
+        return system.proc_signal(pid, what)
+    os.kill(pid, {"stop": signal.SIGSTOP, "cont": signal.SIGCONT, "term": signal.SIGTERM, "kill": signal.SIGKILL}[what])
 
 
 def _from_meta(pid: int | None, m: dict, cwd: str = "") -> Session:
@@ -184,16 +189,9 @@ def live() -> list[Session]:
     res = []
     for pid in system.claude_pids():
         m = _meta(pid)
-        try:
-            cwd = os.readlink(f"/proc/{pid}/cwd")
-        except OSError:
-            cwd = ""
-        s = _from_meta(pid, m, cwd)
+        s = _from_meta(pid, m, "" if m.get("cwd") else system.proc_cwd(pid))
         if not s.started:
-            try:
-                s.started = os.stat(f"/proc/{pid}").st_mtime
-            except OSError:
-                pass
+            s.started = system.proc_started(pid)
         s.frozen = is_frozen(pid)
         res.append(s)
     res.sort(key=lambda s: -s.started)
@@ -208,9 +206,11 @@ def orphans() -> list[Session]:
     except OSError:
         return res
     for f in files:
-        if not f.stem.isdigit() or os.path.exists(f"/proc/{f.stem}"):
+        if not f.stem.isdigit():
             continue
         m = _meta(int(f.stem))
+        if system.pid_alive(int(f.stem), *([m.get("procStart")] if system.WINDOWS else [])):
+            continue
         if m.get("status") == "busy" and time.time() - (m.get("updatedAt") or 0) / 1000 < 86400:
             s = _from_meta(None, m)
             if s.mid_task:
@@ -221,7 +221,7 @@ def orphans() -> list[Session]:
 # ---------- interrupted (killed by us) ----------
 def _load(p: Path, default):
     try:
-        return json.loads(p.read_text())
+        return json.loads(files.read_text(p))
     except (OSError, ValueError):
         return default
 
@@ -229,8 +229,8 @@ def _load(p: Path, default):
 def _save(p: Path, d) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1))
-    tmp.replace(p)
+    files.write_text(tmp, json.dumps(d, ensure_ascii=False, indent=1))
+    files.replace(tmp, p)
 
 
 def interrupted() -> list[dict]:
@@ -336,7 +336,7 @@ def freeze(pids: list[int] | None = None) -> list[int]:
             done.append(pid)
             continue
         try:
-            os.kill(pid, signal.SIGSTOP)
+            _signal(pid, "stop")
             done.append(pid)
         except OSError:
             pass
@@ -354,7 +354,7 @@ def _unfreeze(pid: int) -> bool:
         ok = _cg_freeze(pid, False)
     if _proc_state(pid) == "T" or not ok:
         try:
-            os.kill(pid, signal.SIGCONT)
+            _signal(pid, "cont")
             ok = True
         except OSError:
             pass
@@ -373,7 +373,7 @@ def thaw(pids: list[int] | None = None) -> int:
         st["pids"] = left
         _save(FROZEN, st)
     else:
-        FROZEN.unlink(missing_ok=True)
+        files.unlink(FROZEN)
     return n
 
 
@@ -384,9 +384,9 @@ def kill(pids: list[int] | None = None) -> int:
     for pid in pids:
         if _cg_frozen(pid):
             _cg_freeze(pid, False)
-        for sig in (signal.SIGCONT, signal.SIGTERM):
+        for what in ("cont", "term"):
             try:
-                os.kill(pid, sig)
+                _signal(pid, what)
             except OSError:
                 pass
     if pids:
@@ -395,15 +395,40 @@ def kill(pids: list[int] | None = None) -> int:
         for pid in pids:
             if pid in alive:
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    _signal(pid, "kill")
                 except OSError:
                     pass
     if everything or not system.claude_pids():
-        FROZEN.unlink(missing_ok=True)
+        files.unlink(FROZEN)
     return len(pids)
 
 
 # ---------- resume ----------
+def _claude_win() -> list[str]:
+    """How to start Claude Code on Windows: its own program, not npm's .cmd wrapper (cmd would mangle the
+    prompt) and not the desktop app, which is called claude.exe too."""
+    from .winproc import is_claude
+    local, roaming = Path(os.environ.get("LOCALAPPDATA", "")), Path(os.environ.get("APPDATA", ""))
+
+    def newest(base: Path, pattern: str) -> list[Path]:
+        return sorted((p for p in base.glob(pattern) if p.is_file()), key=lambda p: -p.stat().st_mtime)
+    npm = [Path(c).parent for c in (shutil.which("claude.cmd"), str(roaming / "npm/claude.cmd")) if c and os.path.isfile(c)]
+    for f in (HOME / ".local/bin/claude.exe", shutil.which("claude.exe"),
+              *(d / "node_modules/@anthropic-ai/claude-code/bin/claude.exe" for d in npm),
+              *newest(local, "Microsoft/WinGet/Packages/Anthropic.ClaudeCode*/claude.exe"),
+              *newest(HOME / ".local/share/claude/versions", "*")):
+        if f and os.path.isfile(f) and is_claude(os.path.realpath(f)):
+            return [str(f)]
+    for d in npm:                                      # an older npm install runs on node
+        js = d / "node_modules/@anthropic-ai/claude-code/cli.js"
+        node = shutil.which("node", path=str(d)) or shutil.which("node")
+        if js.is_file() and node:
+            return [node, str(js)]
+    for f in newest(roaming / "Claude/claude-code", "*/**/claude.exe"):     # the one inside the desktop app
+        return [str(f)]
+    raise system.OpError("The claude command was not found")
+
+
 def claude_bin() -> str:
     for c in (shutil.which("claude"), str(HOME / ".local/bin/claude")):
         if c and os.access(c, os.X_OK):
@@ -444,6 +469,15 @@ def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: st
     """Open the session again in a terminal (or tmux) and tell Claude to carry on."""
     if not os.path.isdir(cwd):
         raise system.OpError(f"The session's folder is gone: {cwd}")
+    tname = "claude-" + re.sub(r"[^A-Za-z0-9_-]", "", (label or Path(cwd).name))[:20] + "-" + sid[:6]
+    if system.WINDOWS:
+        from . import wincon
+        mode = cfg.resume_in if cfg.resume_in in ("wt", "console") else "auto"
+        where = wincon.launch(tname, [*_claude_win(), "--resume", sid, *([prompt] if prompt else [])], cwd,
+                              f"Claude · {label or Path(cwd).name}", mode)
+        _note_resume(sid)
+        forget(sid)
+        return f"Resumed {label or sid[:8]} in {where}"
     claude = claude_bin()
     cmd = [claude, "--resume", sid]
     if prompt:
@@ -452,7 +486,6 @@ def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: st
     inner = f"{shlex.join(cmd)}; echo; echo '[claude-lock] Claude exited. This shell stays open.'; exec {shlex.quote(shell)} -i"
     title = f"Claude · {label or Path(cwd).name}"
     mode = resume_mode(cfg)
-    tname = "claude-" + re.sub(r"[^A-Za-z0-9_-]", "", (label or Path(cwd).name))[:20] + "-" + sid[:6]
 
     if mode.startswith("tmux"):
         if not shutil.which("tmux"):
@@ -510,10 +543,20 @@ def recent_resumes(sid: str) -> int:
 
 # ---------- approval prompts in resumed sessions ----------
 # Claude Code asks before risky steps, even in auto mode. A resumed session nobody watches would
-# wait forever, so the prompt is read from its tmux pane and answered from the app, phone or bot.
+# wait forever, so the prompt is read from its tmux pane (Windows: its console window) and answered from
+# the app, phone or bot.
 _PROMPT_Q = re.compile(r"(Do you want to|Do you trust|Would you like to|Allow .* to|Proceed\?)", re.I)
 _PROMPT_OPT = re.compile(r"^\s*[❯>]?\s*1\.\s+\S")
 _BOX = re.compile(r"^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$")
+
+
+def _screens() -> list[tuple[str, str]]:
+    """(name, visible text) of every session we opened."""
+    if system.WINDOWS:
+        from . import wincon
+        return sorted(wincon.screens().items())
+    return [(name, system.out(["tmux", "capture-pane", "-p", "-J", "-t", f"={name}:", "-S", "-60"], 5))
+            for name in _tmux_sessions()]
 
 
 def _tmux_sessions() -> list[str]:
@@ -524,10 +567,9 @@ def _tmux_sessions() -> list[str]:
 
 
 def prompts() -> list[dict]:
-    """Approval prompts waiting in our tmux sessions: [{id, label, question, options}]."""
+    """Approval prompts waiting in the sessions we opened: [{id, label, question, options}]."""
     res = []
-    for name in _tmux_sessions():
-        text = system.out(["tmux", "capture-pane", "-p", "-J", "-t", f"={name}:", "-S", "-60"], 5)
+    for name, text in _screens():
         lines = [_BOX.sub("", ln) for ln in text.splitlines()]
         lines = [ln for ln in lines if ln.strip()]
         tail = lines[-30:]
@@ -547,10 +589,15 @@ def prompts() -> list[dict]:
 
 def answer(tmux_name: str, yes: bool) -> str:
     """Approve (Enter on the highlighted "Yes") or deny (Esc) the prompt in one of our sessions."""
-    if not re.fullmatch(r"claude-[A-Za-z0-9_-]+", tmux_name) or tmux_name not in _tmux_sessions():
+    if not re.fullmatch(r"claude-[A-Za-z0-9_-]+", tmux_name) or \
+            not system.WINDOWS and tmux_name not in _tmux_sessions():
         raise system.OpError("No such session waiting for an answer")
     if not any(p["id"] == tmux_name for p in prompts()):
         raise system.OpError("That session is no longer waiting for an answer")
+    if system.WINDOWS:
+        from . import wincon
+        wincon.press(tmux_name, "Enter" if yes else "Escape")
+        return "Approved" if yes else "Denied: Claude is told not to do it"
     r = system.run(["tmux", "send-keys", "-t", f"={tmux_name}:", "Enter" if yes else "Escape"], 5)
     if r.returncode != 0:
         raise system.OpError(f"tmux: {r.stderr.strip()}")

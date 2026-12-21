@@ -9,7 +9,13 @@ description = "Pin Claude to one Throne proxy profile and one link (Wi-Fi or LAN
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-dependencies = ["rich>=13", "textual>=0.80", "segno>=1.5"]
+dependencies = [
+  "rich>=13", "textual>=0.80", "segno>=1.5",
+  # Windows: processes and sockets, the phone API's certificate, the desktop app
+  "psutil>=6; sys_platform == 'win32'",
+  "cryptography>=42; sys_platform == 'win32'",
+  "PySide6-Essentials>=6.7; sys_platform == 'win32'",
+]
 
 [project.scripts]
 claude-lock = "claudelock.cli:main"
@@ -18,4 +24,4 @@ claude-lock = "claudelock.cli:main"
 packages = ["claudelock"]
 
 [tool.setuptools.package-data]
-claudelock = ["*.tcss", "rules.json"]
+claudelock = ["*.tcss", "rules.json", "*.ico"]

@@ -8,12 +8,15 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from . import files
+
+WINDOWS = os.name == "nt"
 HOME = Path.home()
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "claude-lock"
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "claude-lock"
 RULES_FILE = Path(__file__).with_name("rules.json")
-RULES = json.loads(RULES_FILE.read_text())
+RULES = json.loads(files.read_text(RULES_FILE))
 # list settings that come from rules.json: the config may only ADD to them, so a new domain in the
 # rules reaches every install (and the phone) even if an old config.toml copied the old list
 RULE_LISTS = ("domains_suffix", "hosts_names", "block_ranges", "blocked_countries")
@@ -22,11 +25,11 @@ RULE_LISTS = ("domains_suffix", "hosts_names", "block_ranges", "blocked_countrie
 @dataclass
 class Config:
     # Throne
-    throne_dir: str = "/opt/Throne"
-    throne_db: str = str(HOME / ".config/Throne/config/throne.db")
-    route_profile_id: int = 2                 # route profile "Bypass Iran"
+    throne_dir: str = "" if WINDOWS else "/opt/Throne"          # Windows: "" finds it by itself
+    throne_db: str = "" if WINDOWS else str(HOME / ".config/Throne/config/throne.db")
+    route_profile_id: int = 0 if WINDOWS else 2                 # 2: "Bypass Iran" · 0: the one Throne is using
     rule_name: str = "Claude lock (pinned)"
-    profile_id: int = 22                      # fallback when the rule is absent
+    profile_id: int = 0 if WINDOWS else 22    # fallback when the rule is absent (0: not chosen yet)
     proxy: str = "http://127.0.0.1:2080"      # Throne mixed inbound
 
     # Claude
@@ -41,20 +44,21 @@ class Config:
     service: str = "claude-lock.service"
     interval: int = 4                         # seconds between checks
     fails_to_kill: int = 2                    # consecutive failed checks before acting
-    on_drop: str = "freeze"                   # "freeze": pause Claude (cgroup freezer), resume it in place; "kill"
+    on_drop: str = "freeze"                   # "freeze": pause Claude, let it carry on in place; "kill"
     freeze_max: int = 600                     # seconds frozen before falling back to kill + auto-resume
     ok_to_recover: int = 3                    # consecutive good checks before thawing / resuming
 
     # sessions
     auto_resume: bool = True                  # reopen sessions that were killed in the middle of a task
     resume_in: str = "auto"                   # "auto" | "gnome-terminal" | "konsole" | "tmux" | "tmux+terminal"
+                                              # Windows: "auto" (your default terminal) | "wt" | "console"
     resume_prompt: str = ("The previous run of this session was cut off because the network route "
                           "dropped. Check what was already done, then continue the task from where it stopped.")
     resume_max: int = 3                       # auto-resumes per session within 30 min before giving up
 
     # link lock: Claude over one link, the rest of the system over the other
     reroute_rest: bool = True                 # move the default route off Claude's link when the other is up
-    auto_reconnect: bool = True               # bring the locked link back up with nmcli when it drops
+    auto_reconnect: bool = True               # bring the locked link back up when it drops
 
     # failover: other Throne profiles to try when the pinned one stays down
     failover_profiles: list = field(default_factory=list)
@@ -66,7 +70,7 @@ class Config:
     blocked_countries: list = field(default_factory=lambda: list(RULES["blocked_countries"]))
     freeze_on_bad_exit: bool = True           # treat an exit in a blocked country like a dropped route
 
-    # kernel kill-switch: nftables rejects any direct packet to Anthropic's API ranges
+    # kernel kill-switch: nftables (Windows: the firewall) rejects any direct packet to Anthropic's API ranges
     kill_switch: bool = True
     block_ranges: list = field(default_factory=lambda: list(RULES["block_ranges"]))
 
@@ -88,6 +92,9 @@ class Config:
 
     @property
     def db(self) -> Path:
+        if WINDOWS and not self.throne_db:
+            from . import system
+            return system.find_throne(self.throne_dir).db
         return Path(os.path.expanduser(self.throne_db))
 
 
@@ -95,7 +102,7 @@ def _migrate_profile_id() -> int | None:
     """Read PROFILE_ID from the old bash claude-lock, if it is still around."""
     for p in (STATE_DIR / "claude-lock.sh.legacy", HOME / ".local/bin/claude-lock"):
         try:
-            m = re.search(r"^PROFILE_ID=(\d+)", p.read_text(errors="ignore"), re.M)
+            m = re.search(r"^PROFILE_ID=(\d+)", files.read_text(p, errors="ignore"), re.M)
             if m:
                 return int(m.group(1))
         except OSError:
@@ -106,7 +113,7 @@ def _migrate_profile_id() -> int | None:
 def load() -> Config:
     cfg = Config()
     if CONFIG_FILE.exists():
-        data = tomllib.loads(CONFIG_FILE.read_text())
+        data = tomllib.loads(files.read_text(CONFIG_FILE))
         for f in fields(Config):
             if f.name in data:
                 v = data[f.name]
@@ -117,6 +124,9 @@ def load() -> Config:
         pid = _migrate_profile_id()
         if pid:
             cfg.profile_id = pid
+        if WINDOWS:                    # Throne's port as the user set it there
+            from . import system
+            cfg.proxy = system.throne_proxy(cfg.db) or cfg.proxy
         save(cfg)
     return cfg
 
@@ -144,5 +154,5 @@ def save(cfg: Config) -> None:
             v = extra
         lines.append(f"{f.name} = {_toml(v)}")
     tmp = CONFIG_FILE.with_suffix(".tmp")
-    tmp.write_text("\n".join(lines) + "\n")
-    tmp.replace(CONFIG_FILE)
+    files.write_text(tmp, "\n".join(lines) + "\n")
+    files.replace(tmp, CONFIG_FILE)
