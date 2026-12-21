@@ -1167,7 +1167,7 @@ class Controller:
                     if mode == "freeze" and now - down_since < cfg.freeze_max:
                         new = sessions.freeze()
                         if new:
-                            say(f"froze {len(new)} Claude process(es)")
+                            say(f"froze {len(new)} Claude process(es): PID {', '.join(map(str, new))}")
                             event("freeze", f"Watchdog froze {len(new)} Claude process(es)")
                     else:
                         live = sessions.live()
