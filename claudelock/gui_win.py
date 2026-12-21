@@ -1148,7 +1148,8 @@ class Window(QMainWindow):
         v.addWidget(pic)
         for text, name in (("Claude Lock", "heading"), (f"Version {__version__}  ·  Alireza Pargol  ·  MIT License", "dim"),
                            ("Pin Claude to one proxy profile, keep it on Wi-Fi while the LAN carries everything else, and stop "
-                            "every session the moment the route drops.", "")):
+                            "every session the moment the route drops. For Linux and Windows.", ""),
+                           ("Windows version by Alireza Fazlollahi", "dim")):
             w = label(text, name, True)
             w.setAlignment(Qt.AlignmentFlag.AlignCenter)
             v.addWidget(w)

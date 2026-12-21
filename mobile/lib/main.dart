@@ -222,7 +222,7 @@ class _About extends StatelessWidget {
           child: ListTile(
             leading: const Icon(Icons.shield_rounded),
             title: const Text('Claude Lock'),
-            subtitle: Text('Version $version'),
+            subtitle: Text('Version $version · for Linux and Windows computers'),
             trailing: TextButton(onPressed: onCheck, child: const Text('Check for updates')),
           ),
         ),

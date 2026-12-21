@@ -1548,8 +1548,11 @@ class Window(Adw.ApplicationWindow):
         a = Adw.AboutDialog(application_name="Claude Lock", application_icon=APP_ID, version=__version__,
                             developer_name="Alireza Pargol",
                             comments="Pin Claude to one proxy profile, keep it on Wi-Fi while the LAN carries "
-                                     "everything else, and stop every session the moment the route drops.",
-                            license_type=Gtk.License.MIT_X11)
+                                     "everything else, and stop every session the moment the route drops. "
+                                     "For Linux and Windows.",
+                            license_type=Gtk.License.MIT_X11,
+                            website="https://github.com/alireza-pargol/claude-lock")
+        a.add_credit_section("Windows version", ["Alireza Fazlollahi https://github.com/arkanzasfeziiii"])
         a.present(self)
 
 

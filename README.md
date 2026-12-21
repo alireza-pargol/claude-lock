@@ -2,7 +2,7 @@
 
 Keep every Claude client — Claude Code in the terminal, the VS Code extension, claude.ai in the
 browser, and the Claude / Claude Duet apps on your phone — on **one proxy route you chose**, and
-never let it leak out over another one.
+never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 
 - **Pin** Claude to one [Throne](https://github.com/throneproj/Throne) profile, optionally to one
   network card (Claude on Wi-Fi and the rest on the LAN, or the other way round).
@@ -495,4 +495,6 @@ The bot's `telegram_forward` command runs in PowerShell: read the message with `
 
 ---
 
-MIT License · Throne: [throneproj/Throne](https://github.com/throneproj/Throne)
+MIT License · by Alireza Pargol · Windows version by
+[Alireza Fazlollahi](https://github.com/arkanzasfeziiii) · Throne:
+[throneproj/Throne](https://github.com/throneproj/Throne)
