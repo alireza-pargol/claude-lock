@@ -34,9 +34,9 @@ BACKUP = STATE_DIR / "settings.json.before-tokens"
 MODES = ("auto", "quality", "balanced", "saver", "off")
 MODE_HELP = {
     "auto": "picks from your 5-hour and weekly usage",
-    "quality": "compacts late: from 220k on large windows",
-    "balanced": "compacts from 160k on large windows",
-    "saver": "compacts early: from 130k on large windows",
+    "quality": "compacts late: at 75% of where Claude Code would, 220k at most",
+    "balanced": "compacts at 65% of where Claude Code would, 160k at most",
+    "saver": "compacts early: at 55% of where Claude Code would, 130k at most",
     "off": "the mod stays installed but changes nothing",
 }
 # Engine compacts by itself at this window less its buffer (~250k), unless the user chose

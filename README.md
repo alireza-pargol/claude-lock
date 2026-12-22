@@ -13,6 +13,9 @@ never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 - **See** everything live: proxy, exit country, sessions in detail, 24 h stability, activity.
 - **Control** it from the desktop app, the terminal, the command line, **your phone**, or **your own
   Telegram bot**.
+- **Spend fewer tokens** in Claude Code with the optional token saver: rarely used tools load only
+  when needed, and long conversations are compacted between tasks, paced by your 5-hour and weekly
+  limits.
 
 | | |
 |---|---|
@@ -42,6 +45,7 @@ never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 14. [Update and uninstall](#14-update-and-uninstall)
 15. [Development](#15-development)
 16. [Windows](#16-windows)
+17. [Token saver](#17-token-saver)
 
 ---
 
@@ -251,7 +255,8 @@ Your own bot — it stays yours for anything else you build on it.
 
 - **Alerts**: drops, freezes, kills, resumes, failovers, exit-country warnings.
 - **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`, `/cl thaw`,
-  `/cl kill`, `/cl exit`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`.
+  `/cl kill`, `/cl exit`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`,
+  `/cl tokens [on|off|<mode>]`.
   Only your chat ids get answers.
 - The token lives in `~/.config/claude-lock/telegram.env` (mode 0600), never in `config.toml`.
   Several chats: `--chat 111,222`. Telegram blocked? `--proxy http://127.0.0.1:2080`.
@@ -283,6 +288,7 @@ claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
+claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
 claude-lock restart-throne         restart Throne without tripping the watchdog
 claude-lock update [--check]       update this computer from GitHub
 claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe for testing)
@@ -291,7 +297,7 @@ claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe
 Terminal UI keys: `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
 `s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
 `k` kill all · `a` / `d` approve / deny ·
-`m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
+`o` token saver · `O` its mode · `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
 
 ## 11. Settings
 
@@ -338,6 +344,7 @@ there reaches every install and phone.
 | Services (user) | `claude-lock` (watchdog), `claude-lock-api` (phone), `claude-lock-bot` (Telegram) |
 | Settings | `~/.config/claude-lock/` (`config.toml`, `telegram.env`, `api/`) |
 | State, history, logs | `~/.local/state/claude-lock/` (`events.jsonl`, `history.jsonl`, `ops/` …) |
+| Token saver | `enabledPlugins`, `pluginConfigs`, `autoCompactWindow` in `~/.claude/settings.json` (backed up first, to `settings.json.before-tokens`); `tokens.json`, `tokens-live.json`, `tokens-own.json` in the state folder |
 
 `claude-lock off` undoes all of the lock (hosts, kill-switch, route metric, Throne rule and binding,
 proxy env, watchdog) and unfreezes every session.
@@ -376,6 +383,8 @@ claude-lock off               # undo the lock
 ./install.sh --uninstall      # remove the app (settings stay in ~/.config/claude-lock)
 ```
 
+Uninstalling also takes the token saver out of Claude Code if Claude Lock put it there.
+
 ## 15. Development
 
 ```
@@ -394,6 +403,8 @@ claudelock/winsvc.py     background services as scheduled tasks
 claudelock/wincon.py     resumed sessions in a console window, and their approval prompts
 claudelock/gui_win.py, qt_widgets.py    the desktop app for Windows
 claudelock/rules.json    domains, hosts, ranges, countries: shared by every part
+claudelock/tokens.py     the token saver: installs the mod, its status, mode and baseline
+claudelock/tokenban/     the mod itself (TypeScript, loaded by Claude Code)
 mobile/                  the Flutter phone app
 ```
 
@@ -415,6 +426,13 @@ the approval prompts and the service supervisor run for real there, on dummy pro
 
 ```powershell
 & "$HOME\.local\share\claude-lock\venv\Scripts\python.exe" tests\test_windows.py
+```
+
+The mod has its own tests, run by Claude Code:
+
+```bash
+claude plugin validate claudelock/tokenban
+claude plugin test claudelock/tokenban
 ```
 
 **One version everywhere, one release**:
@@ -492,6 +510,71 @@ The bot's `telegram_forward` command runs in PowerShell: read the message with `
   none; the *Proxy* and *Exit* rows still prove the route.
 - **The kill-switch needs Windows Firewall switched on.** If another firewall replaced it, the switch
   tells you that the rule is not enforced.
+
+## 17. Token saver
+
+An optional mod for Claude Code that cuts what each request costs, without changing how you work.
+It is off until you switch it on: *Token saver* in the app, `o` in the terminal UI, or
+
+```bash
+claude-lock tokens on            # install the mod and switch it on (mode auto)
+claude-lock tokens               # what it measured
+claude-lock tokens mode saver    # auto, quality, balanced, saver or off
+claude-lock tokens off           # switch it off and undo the settings it changed
+claude-lock tokens remove        # uninstall the mod as well
+```
+
+New Claude Code sessions load it; running ones after `/reload-plugins`.
+
+**What it does**
+
+- **Tools on demand.** 38 tools that most sessions never call (the desktop app's built-in browser,
+  widgets and session tools, plugin and skill suggestions, PowerShell where Bash is there …) are left
+  out of the request and loaded through tool search when Claude needs one. A tool you used in 60% of
+  your last sessions stays loaded. If tool search is turned off (`ENABLE_TOOL_SEARCH=false`), nothing
+  is deferred.
+- **Compaction between tasks.** Every request resends the whole conversation, so a long one costs
+  more each turn. A conversation past the mode's limit is compacted 4 minutes after an answer, while
+  nobody waits. With a one-hour prompt cache, a medium one is compacted 5 minutes before the cache
+  expires, since a cold cache makes the next message pay for all of it again. Nothing is compacted
+  when the cache is already cold or a limit is at 97%.
+- **A sane window.** Without `autoCompactWindow`, Claude Code on a 1M-context model runs to about
+  967k before compacting. The token saver sets it to 283000 (compaction at about 250k) **only if you
+  have not set it**, and removes it again when switched off.
+
+**Modes**
+
+| Mode | Compacts a conversation at |
+|---|---|
+| `auto` (default) | `saver` when the 5-hour limit is at 75%, the weekly one at 90% or on pace to run out; `quality` when the week is on pace for under half and the 5-hour limit is under 50%; `balanced` otherwise |
+| `quality` | 75% of where Claude Code would compact, at most 220k |
+| `balanced` | 65%, at most 160k |
+| `saver` | 55%, at most 130k |
+| `off` | never; the mod stays installed and does nothing |
+
+**Where it shows.** Inside Claude Code: a band above the prompt (5-hour and weekly usage, context,
+saving) and a *Token saver* pane with *Compact now* and the mode buttons; `/tokenban` opens it. In
+Claude Lock: the app, the terminal UI, `claude-lock status`, the phone API and `/cl tokens`. A mode
+chosen in one place reaches the other.
+
+**The saving is measured.** When switched on, Claude Lock reads your Claude Code transcripts of the
+last 30 days for the mean context per request; that is the *before*. The mod then reports the mean
+over the requests it saw.
+
+**Where it works.** Claude Code in the terminal, the *Code* tab of the Claude desktop app, the VS Code
+extension, `claude -p` and the Agent SDK, over SSH and Remote Control. Claude Lock finds the `claude`
+program on PATH, in `~/.local/bin`, inside the desktop app or in the VS Code extension, and needs a
+version that supports mods (it says so if it finds none). claude.ai in the browser, the desktop app's
+*Chat* tab and the phone apps take no mods; the token saver cannot reach them.
+
+**Without Claude Lock**, the mod installs alone:
+
+```bash
+claude plugin install tokenban --marketplace alireza-pargol/claude-lock
+```
+
+If another copy of the mod is already installed under a different name, switching the token saver on
+disables it, and switching it off enables it again.
 
 ---
 
