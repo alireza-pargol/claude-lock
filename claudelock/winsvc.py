@@ -338,6 +338,12 @@ def uninstall() -> int:
         print("x the lock is still on: run 'claude-lock off' first")
         return 1
     svc("disable", "--now", *UNITS)
+    from . import config, tokens
+    try:
+        if msg := tokens.forget(config.load().claude_settings):
+            print(f"> {msg}")
+    except system.OpError as e:
+        print(f"x token saver: {e} (run 'claude plugin uninstall {tokens.ID}' yourself)")
     if note := system.phone_port(0, False):
         print(f"> note{note}")
     return 0

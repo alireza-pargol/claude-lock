@@ -19,6 +19,7 @@ die() { printf '\033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 if [ "${1:-}" = "--uninstall" ]; then
   [ -s "$UNIT" ] && systemctl --user is-active --quiet claude-lock.service &&
     die "the lock is still on: run 'claude-lock off' first"
+  [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -I -m claudelock.tokens --forget
   rm -f "$BIN/claude-lock" "$BIN/claude-lock-sync" "$APPS/$APP_ID.desktop" "$ICONS/$APP_ID.svg" "$UNIT"
   rm -rf "$VENV"
   say "removed (settings kept in ~/.config/claude-lock, history in $STATE)"

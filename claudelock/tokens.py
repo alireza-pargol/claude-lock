@@ -193,7 +193,7 @@ def status(settings_path: str | Path) -> dict:
     age = time.time() - live.get("updatedAt", 0) / 1000 if live.get("updatedAt") else None
     others = [k for k, v in (s.get("enabledPlugins") or {}).items() if k.startswith(f"{PLUGIN}@") and k != ID and v]
     mode = shared.get("mode") if shared.get("mode") in MODES else "auto"
-    limits = {l.get("kind"): l.get("percentUsed") for l in live.get("limits") or [] if isinstance(l, dict)}
+    limits = {x.get("kind"): x.get("percentUsed") for x in live.get("limits") or [] if isinstance(x, dict)}
     t = live.get("totals") or {}
     return {
         "enabled": enabled, "mode": mode, "profile": live.get("profile") if enabled else None,
@@ -328,3 +328,21 @@ def summary(st: dict) -> str:
         out.append(line)
         out.append(f"Estimated saving: {st['saved']}% · compactions: {st['compactions']}")
     return "\n".join(out)
+
+
+def forget(settings_path: str | Path) -> str:
+    """Uninstalling the app: take the mod out of Claude Code if claude-lock put it there (its marketplace
+    is a folder inside this package, which is about to go). Nothing to do if it was never turned on."""
+    if not OWN.exists():
+        return ""
+    return turn_off(settings_path, remove=True)
+
+
+if __name__ == "__main__":                              # the uninstallers: python -m claudelock.tokens --forget
+    if sys.argv[1:] == ["--forget"]:
+        from .config import load
+        try:
+            if msg := forget(load().claude_settings):
+                print(f"> {msg}")
+        except OpError as e:
+            print(f"x token saver: {e} (run 'claude plugin uninstall {ID}' yourself)")

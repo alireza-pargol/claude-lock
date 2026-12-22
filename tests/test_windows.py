@@ -724,6 +724,10 @@ def token_saver():
     c.tokens_off(True, log)
     ok(tokens.ID not in reg and ("plugin", "marketplace", "remove", tokens.MARKET) in calls
        and not tokens.TOKENS.exists() and not tokens.OWN.exists(), "remove: uninstalled, its marketplace and files gone")
+    calls.clear()
+    ok(tokens.forget(settings) == "" and not calls, "uninstalling the app: nothing to run if it was never on")
+    c.tokens_on(None, log)
+    ok(tokens.forget(settings).startswith("Token saver removed") and tokens.ID not in reg, "uninstalling the app takes the mod out")
     tokens.find_claude = lambda fresh=False: None
     edit(lambda d: d["enabledPlugins"].update({tokens.ID: True}))
     refused(lambda: c.tokens_off(False, log), "not found")
