@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, sessions, system, telegram, tokens
+from . import config, files, learn, sessions, system, telegram, tokens
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -34,7 +34,7 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
        "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
-       "tokens_off", "tokens_mode"}
+       "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -124,6 +124,7 @@ class Snapshot:
     ks_wanted: bool = False                 # kill_switch is on in the config
     telegram: dict = field(default_factory=dict)
     tokens: dict = field(default_factory=dict)       # the token saver mod (tokens.status)
+    learn: dict = field(default_factory=dict)        # the learning mod (learn.status)
     direct: int = 0                         # sockets straight to Anthropic, bypassing the proxy
     exit: dict | None = None                # last exit check
     proxy: ProxyCheck | None = None
@@ -228,6 +229,7 @@ def snapshot_json(s: Snapshot) -> dict:
         "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error")}
         if s.telegram else None,
         "tokens": s.tokens or None,
+        "learn": {**s.learn, "rules": s.learn.get("rules", [])[:20]} if s.learn else None,
     }
 
 
@@ -326,6 +328,7 @@ class Controller:
         s.ks_wanted = cfg.kill_switch
         s.telegram = self.telegram_status()
         s.tokens = self.tokens_status()
+        s.learn = self.learn_status()
         try:
             s.watchdog = json.loads(files.read_text(WATCHDOG_STATE))
         except (OSError, ValueError):
@@ -800,6 +803,40 @@ class Controller:
         event("tokens", msg)
         return msg
 
+    # ---------- learning ----------
+    def learn_status(self) -> dict:
+        try:
+            return learn.status(self.cfg.claude_settings)
+        except Exception:
+            return {}
+
+    def learn_on(self, mode: str | None = None, progress: Progress = _noop) -> str:
+        with self._op("Turning learning on", progress) as report:
+            msg = learn.turn_on(self.cfg.claude_settings, mode, report)
+        event("learn", msg)
+        return msg
+
+    def learn_off(self, remove: bool = False, progress: Progress = _noop) -> str:
+        with self._op("Turning learning off", progress) as report:
+            msg = learn.turn_off(self.cfg.claude_settings, remove, report)
+        event("learn", msg)
+        return msg
+
+    def learn_mode(self, mode: str, progress: Progress = _noop) -> str:
+        msg = learn.set_mode(mode)
+        event("learn", msg)
+        return msg
+
+    def learn_reset(self, progress: Progress = _noop) -> str:
+        msg = learn.reset()
+        event("learn", msg)
+        return msg
+
+    def learn_forget(self, n: int, progress: Progress = _noop) -> str:
+        msg = learn.forget(int(n))
+        event("learn", msg)
+        return msg
+
     def _bot_service(self) -> None:
         unit = BOT_SERVICE_FILE
         if self.cfg.telegram_listen:
@@ -881,6 +918,22 @@ class Controller:
                     return self.tokens_mode(mode) if mode in tokens.MODES else \
                         "Modes: " + " · ".join(tokens.MODES)
                 return tokens.summary(self.tokens_status())
+            if cmd == "learn":
+                sub = [w.lower() for w in words[1:]]
+                if sub[:1] == ["on"]:
+                    return self.learn_on()
+                if sub[:1] == ["off"]:
+                    return self.learn_off()
+                if sub[:1] == ["reset"]:
+                    return self.learn_reset() if sub[1:2] == ["yes"] else \
+                        "This forgets everything Claude learned and cannot be undone. Send /cl learn reset yes"
+                if sub[:1] == ["forget"]:
+                    return self.learn_forget(int(sub[1])) if len(sub) > 1 and sub[1].isdigit() else \
+                        "Which one? /cl learn lists them: /cl learn forget <n>"
+                if sub[:1] == ["mode"] or sub[:1] and sub[0] in learn.MODES:
+                    mode = sub[-1] if sub else ""
+                    return self.learn_mode(mode) if mode in learn.MODES else "Modes: " + " · ".join(learn.MODES)
+                return learn.summary(self.learn_status())
             if cmd == "history":
                 h = self.history(24)
                 ok_ = sum(d["ok"] for d in h)
@@ -888,7 +941,8 @@ class Controller:
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
             return ("Claude Lock commands:\n/cl — status\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
                     "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl prompts — approvals waiting\n"
-                    "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>")
+                    "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>\n"
+                    "/cl learn — what Claude learned · /cl learn on|off|frozen|reset · /cl learn forget <n>")
         except OpError as e:
             return f"✗ {e}"
 

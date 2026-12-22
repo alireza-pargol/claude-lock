@@ -185,6 +185,10 @@ def make_handler(ctl, fails: _Fails):
         "option": lambda a: ctl.set_option(**{k: v for k, v in a.items() if k in OPTION_KEYS}),
         "tokens": lambda a: ctl.tokens_mode(str(a["mode"])) if "mode" in a
         else ctl.tokens_on() if flag(a, "on") else ctl.tokens_off(),
+        "learn": lambda a: ctl.learn_mode(str(a["mode"])) if "mode" in a
+        else ctl.learn_forget(int(a["forget"])) if "forget" in a
+        else ctl.learn_reset() if a.get("reset") is True
+        else ctl.learn_on() if flag(a, "on") else ctl.learn_off(),
     }
 
     class H(BaseHTTPRequestHandler):

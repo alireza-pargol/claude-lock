@@ -3,6 +3,7 @@ file in a temp folder, and every administrator job, scheduled task and Throne re
 done. Freezing, ending, console reading, cancel and the services run for real, on dummy programs that
 this file starts itself. Run: python tests/test_windows.py [part]"""
 import dataclasses
+import io
 import itertools
 import json
 import os
@@ -633,17 +634,15 @@ def services_and_api():
     ok(wait(got.exists, 20) and got.read_text(encoding="utf-8") == evil + "|0" and not (TMP / "pwned").exists(),
        "a hostile message arrives unchanged and runs nothing")
 
-def token_saver():
-    from claudelock import cli, tokens
-    print("token saver: claude-lock installs the mod, sets its mode, and undoes only what it changed")
-    # a stand-in for `claude plugin …`: a registry, and settings.json edited as Claude Code does
-    reg = {"tokenban@my-tools": {"enabled": True}}
-    calls: list = []
+def edit(fn):
+    d = json.loads(files.read_text(settings))
+    fn(d)
+    settings.write_text(json.dumps(d), encoding="utf-8")
 
-    def edit(fn):
-        d = json.loads(files.read_text(settings))
-        fn(d)
-        settings.write_text(json.dumps(d), encoding="utf-8")
+
+def claude_stub(reg: dict, calls: list):
+    """A stand-in for `claude plugin …`: a registry, and settings.json edited as Claude Code does."""
+    from claudelock import modkit
 
     def fake(*args, timeout=120, input=None):
         calls.append(args)
@@ -651,7 +650,7 @@ def token_saver():
             return json.dumps([{"id": k, **v} for k, v in reg.items()])
         verb, pid = args[1], args[2] if len(args) > 2 else ""
         if verb == "install":
-            pid = tokens.ID
+            pid = pid if "@" in pid else f"{pid}@{modkit.MARKET}"
             reg[pid] = {"enabled": True}
             edit(lambda d: (d.setdefault("enabledPlugins", {}).update({pid: True}),
                             d.setdefault("pluginConfigs", {}).update({pid: {"options": {"stateDir": args[-1].split("=", 1)[1]}}})))
@@ -662,8 +661,17 @@ def token_saver():
             reg.pop(pid)
             edit(lambda d: d.get("enabledPlugins", {}).pop(pid, None))
         return ""
-    tokens._claude = fake
-    tokens.find_claude = lambda fresh=False: r"C:\fake\claude.exe"
+    modkit.claude = fake
+    modkit.find_claude = lambda fresh=False: r"C:\fake\claude.exe"
+
+
+def token_saver():
+    from claudelock import cli, modkit, tokens
+    print("token saver: claude-lock installs the mod, sets its mode, and undoes only what it changed")
+    reg = {"tokenban@my-tools": {"enabled": True}}
+    calls: list = []
+
+    claude_stub(reg, calls)
     edit(lambda d: d.setdefault("enabledPlugins", {}).update({"tokenban@my-tools": True}))
 
     proj = TMP / "claude/projects/p"
@@ -728,12 +736,131 @@ def token_saver():
     ok(tokens.forget(settings) == "" and not calls, "uninstalling the app: nothing to run if it was never on")
     c.tokens_on(None, log)
     ok(tokens.forget(settings).startswith("Token saver removed") and tokens.ID not in reg, "uninstalling the app takes the mod out")
-    tokens.find_claude = lambda fresh=False: None
+    modkit.find_claude = lambda fresh=False: None
     edit(lambda d: d["enabledPlugins"].update({tokens.ID: True}))
     refused(lambda: c.tokens_off(False, log), "not found")
     ok("tokens_on" in core.OPS and "tokens_mode" in core.OPS, "the windows can start them in the background")
-    mod = Path(tokens.__file__).with_name("tokenban")
+    mod = modkit.MARKET_DIR / "tokenban"
     ok((mod / ".claude-plugin/plugin.json").exists() and (mod / "hooks/register.tsx").exists(), "the mod ships inside the package")
+
+
+def learning():
+    from claudelock import cli, learn, modkit
+    print("learning: claude-lock installs the mod, shows and edits what it learned, and undoes only what it changed")
+    reg = {"tailor@my-tools": {"enabled": True}}
+    calls: list = []
+    claude_stub(reg, calls)
+    edit(lambda d: d.setdefault("enabledPlugins", {}).update({"tailor@my-tools": True}))
+    store = TMP / "claude/plugins/store"
+    store.mkdir(parents=True)
+
+    st = c.learn_status()
+    ok(not st["enabled"] and st["others"] == ["tailor@my-tools"] and st["rules"] == [], "status reads files, without running claude")
+    ok(c.answer(["learn"]).startswith("Learning: off (tailor@my-tools is on instead)"), "/cl learn says it is off")
+    msg = c.learn_on("frozen", log)
+    d = json.loads(files.read_text(settings))
+    ok(d["enabledPlugins"] == {"tailor@my-tools": False, learn.ID: True} and "tailor@my-tools disabled" in msg,
+       "on: installs the mod and disables another copy, so only one learns")
+    ok(d["pluginConfigs"][learn.ID]["options"]["stateDir"] == str(config.STATE_DIR), "the mod is pointed at the state folder")
+    ok(d["env"] == {"FOO": "سلام"} and d["model"] == "x", "the rest of settings.json is kept")
+    ok(any(a[:3] == ("plugin", "install", "tailor") and str(modkit.MARKET_DIR) in a for a in calls),
+       "installed from the marketplace inside the package")
+    ok(json.loads(files.read_text(learn.SHARED)) == {"mode": "frozen"}, "the mode goes to learn.json for the mod")
+    ok(json.loads(files.read_text(modkit.MARKET_OWN)) == {"market": True}, "the marketplace is remembered as added by claude-lock")
+    refused(lambda: c.learn_on("turbo", log), "Unknown mode")
+
+    now = time.time() * 1000
+    rules = [{"id": "r1", "text": "Answer in Persian", "scope": "general", "strength": 5, "pinned": True, "inUse": True},
+             {"id": "r2", "text": "Run pytest -q before saying done", "scope": "project", "project": "api", "strength": 2,
+              "inUse": True},
+             {"id": "r3", "text": "Keep answers short", "scope": "general", "strength": 1, "inUse": False}]
+    learn.LIVE.write_text(json.dumps({"updatedAt": now, "rules": rules, "sessions": 9, "prompts": 60, "corrections": 7,
+                                      "trend": {"first": 2.5, "lately": 0.8}, "spent": 41_000, "learnedAt": now,
+                                      "commands": {"api": ["pytest -q"]}}), encoding="utf-8")
+    (store / "tailor_inline-abc.json").write_text("{}", encoding="utf-8")
+    st = c.learn_status()
+    ok(st["enabled"] and st["mode"] == "frozen" and st["in_use"] == 2 and st["waiting"] == 1, "status counts rules in use")
+    text = c.answer(["learn"])
+    ok("2 rules in use, 1 waiting" in text and "2.5 at first → 0.8 lately" in text and "1. Answer in Persian" in text
+       and "set by you" in text and "41k tokens" in text, "/cl learn shows the rules, the trend and the cost")
+    snap = core.snapshot_json(c.snapshot(check_proxy=False))
+    ok(snap["learn"]["enabled"] and len(snap["learn"]["rules"]) == 3, "the API and the phone see it in the status")
+
+    ok("Forgot: Keep answers short" in c.answer(["learn", "forget", "3"]), "/cl learn forget 3")
+    ok(json.loads(files.read_text(learn.SHARED))["forget"] == ["r3"] and len(c.learn_status()["rules"]) == 2,
+       "the id goes to learn.json for the mod, the list drops it now")
+    ok("No rule 9" in c.answer(["learn", "forget", "9"]), "a rule that is not there is refused")
+    refused(lambda: learn.forget(0), "No rule")
+
+    ok("frozen" in c.answer(["learn", "frozen"]) and "on (" in c.answer(["learn", "mode", "on"]),
+       "/cl learn <mode> changes the mode")
+    ok(json.loads(files.read_text(learn.SHARED))["mode"] == "on", "the new mode is in learn.json")
+    refused(lambda: learn.set_mode("turbo"), "Unknown mode")
+    cli.main(["learn", "mode", "frozen"])
+    ok(json.loads(files.read_text(learn.SHARED))["mode"] == "frozen", "claude-lock learn mode frozen")
+
+    ok("reset yes" in c.answer(["learn", "reset"]) and learn.LIVE.exists(), "/cl learn reset asks for a yes first")
+    ok("forgotten" in c.answer(["learn", "reset", "yes"]), "/cl learn reset yes")
+    shared = json.loads(files.read_text(learn.SHARED))
+    ok(shared["resetAt"] >= now and "forget" not in shared and not learn.LIVE.exists() and not list(store.iterdir()),
+       "reset: the mod is told, its store and the list are deleted")
+    learn.LIVE.write_text(json.dumps({"updatedAt": now - 1000, "rules": rules}), encoding="utf-8")
+    ok(c.learn_status()["rules"] == [], "rules written before the reset are not shown")
+    real_stdin, code = sys.stdin, 0
+    learn.LIVE.write_text("{}", encoding="utf-8")
+    try:
+        sys.stdin = io.StringIO("")                     # no terminal: needs --yes
+        cli.main(["learn", "reset"])
+    except SystemExit as e:
+        code = e.code
+    finally:
+        sys.stdin = real_stdin
+    ok(code not in (0, None) and learn.LIVE.exists(), "claude-lock learn reset without a terminal or --yes is refused")
+    cli.main(["learn", "reset", "--yes"])
+    ok(not learn.LIVE.exists(), "claude-lock learn reset --yes")
+
+    calls.clear()
+    c.learn_on(None, log)
+    ok(("plugin", "configure", learn.ID, "--values-stdin") in calls and not any(a[1] == "install" for a in calls),
+       "on again: no second install, the option is refreshed")
+    msg = c.learn_off(False, log)
+    d = json.loads(files.read_text(settings))
+    ok(d["enabledPlugins"] == {"tailor@my-tools": True, learn.ID: False} and "tailor@my-tools enabled again" in msg,
+       "off: the mod is disabled, the other copy comes back")
+    ok(json.loads(files.read_text(learn.SHARED))["mode"] == "frozen", "off keeps the mode and what it learned")
+
+    reg["tokenban@claude-lock"] = {"enabled": True}     # the other mod from the same marketplace
+    c.learn_on(None, log)
+    calls.clear()
+    (store / "tailor_inline-abc.json").write_text("{}", encoding="utf-8")
+    msg = c.learn_off(True, log)
+    ok(learn.ID not in reg and not any(a[1] == "marketplace" for a in calls), "remove: the marketplace stays for the token saver")
+    ok(not learn.SHARED.exists() and not learn.LIVE.exists() and not learn.OWN.exists() and not list(store.iterdir())
+       and "what it learned was deleted" in msg, "remove: what it learned is deleted")
+    reg.pop("tokenban@claude-lock")
+    c.learn_on(None, log)
+    calls.clear()
+    c.learn_off(True, log)
+    ok(("plugin", "marketplace", "remove", modkit.MARKET) in calls and not modkit.MARKET_OWN.exists(),
+       "the last mod out takes the marketplace claude-lock added with it")
+
+    calls.clear()
+    ok(learn.cleanup(settings) == "" and not calls, "uninstalling the app: nothing to run if it was never on")
+    c.learn_on(None, log)
+    ok(learn.cleanup(settings).startswith("Learning removed") and learn.ID not in reg, "uninstalling the app takes the mod out")
+    reg[learn.ID] = {"enabled": False}                  # installed by hand, from GitHub
+    c.learn_on(None, log)
+    ok(learn.cleanup(settings).startswith("Learning off") and learn.ID in reg and not reg[learn.ID]["enabled"]
+       and not learn.OWN.exists(), "one you installed yourself is only disabled")
+    modkit.find_claude = lambda fresh=False: None
+    edit(lambda d: d["enabledPlugins"].update({learn.ID: True}))
+    refused(lambda: c.learn_off(False, log), "not found")
+    ok(all(f"learn_{x}" in core.OPS for x in ("on", "off", "mode", "reset", "forget")), "the windows can start them in the background")
+    mod = modkit.MARKET_DIR / "tailor"
+    ok((mod / ".claude-plugin/plugin.json").exists() and (mod / "hooks/register.tsx").exists()
+       and (mod / "hooks/learn.ts").exists(), "the mod ships inside the package")
+    market = json.loads(files.read_text(modkit.MARKET_DIR / ".claude-plugin/marketplace.json"))
+    ok({p["name"] for p in market["plugins"]} == {"tokenban", "tailor"}, "the package marketplace lists both mods")
 
 
 def desktop_app():
@@ -810,6 +937,18 @@ def desktop_app():
     w.render(demo)
     ok(w.sw_tok.sw.isChecked() and w.c_tmode.currentIndex() == 3 and "5-hour 42%" in w.r_tok.sub.text(),
        "the token saver row shows the mod's numbers")
+    ok(not w.r_learn.isVisibleTo(w), "learning off: only its switch shows")
+    w.sw_learn.sw.click()
+    ok(pressed("learn_on"), "learning")
+    demo.learn = {"enabled": True, "mode": "on", "in_use": 2, "waiting": 1, "sessions": 9, "trend": {"first": 2.5, "lately": 0.8},
+                  "rules": [{"id": "r1", "text": "Answer <in> Persian", "inUse": True}, {"id": "r2", "text": "later", "inUse": False}]}
+    w.intent.clear()
+    w.render(demo)
+    sub = w.r_learn.sub.text()
+    ok(w.sw_learn.sw.isChecked() and w.r_learn.isVisibleTo(w) and "2 rules in use, 1 waiting" in sub and "2.5 → 0.8" in sub
+       and "• Answer <in> Persian" in sub and "later" not in sub, "the learning row shows what it learned")
+    w.c_lmode.activated.emit(1)
+    ok(pressed("learn_mode", "frozen"), "learning mode")
     for text, op, args in (("Freeze all", "freeze_sessions", ()), ("Resume all", "resume_all", ()), ("Approve", "answer_prompt", ("claude-x", True)),
                            ("Deny", "answer_prompt", ("claude-x", False)), ("Send test", "telegram_test", ()), ("Remove", "telegram_forget", ())):
         w.r_bot.expand(True)
@@ -878,6 +1017,8 @@ def desktop_app():
     ok(settle(lambda: ops) and pressed("set_option", failover_profiles=[9]), "backup profile added")
     w.confirm_kill()
     ok(pressed("kill_sessions"), "Kill all, after the question")
+    w.confirm_learn_reset()
+    ok(pressed("learn_reset"), "Forget everything, after the question")
     w.about()
     c.phone_pair = lambda name: {"uri": "claudelock://x", "hosts": ["1.2.3.4"], "port": 8743}
     core.Controller.phone_pair = lambda self, name: c.phone_pair(name)
@@ -943,6 +1084,9 @@ def terminal_app():
             await pilot.press("o")
             await pilot.pause(0.2)
             ok(ops[-1][0] == "tokens_on", "o turns the token saver on")
+            await pilot.press("n")
+            await pilot.pause(0.2)
+            ok(ops[-1][0] == "learn_on", "n turns learning on")
             app.save_screenshot(str(TMP / "tui.svg"))
     asyncio.run(go())
     text = (TMP / "tui.svg").read_text(encoding="utf-8").replace("&#160;", " ")
@@ -952,7 +1096,8 @@ def terminal_app():
     core.Controller.start_op = real_start
 
 
-PARTS = {f.__name__: f for f in (actions, processes, services_and_api, token_saver, desktop_app, terminal_app)}
+PARTS = {f.__name__: f for f in (actions, processes, services_and_api, token_saver, learning, desktop_app,
+                                           terminal_app)}
 if len(sys.argv) < 2:                                  # all parts, side by side, each in its own process and folder
     shutil.rmtree(TMP, ignore_errors=True)
     ps = [subprocess.Popen([PY, "-u", __file__, name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in PARTS]

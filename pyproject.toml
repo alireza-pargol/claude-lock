@@ -24,4 +24,4 @@ claude-lock = "claudelock.cli:main"
 packages = ["claudelock"]
 
 [tool.setuptools.package-data]
-claudelock = ["*.tcss", "rules.json", "*.ico", "tokenban/.claude-plugin/*.json", "tokenban/hooks/*", "tokenban/types/*"]
+claudelock = ["*.tcss", "rules.json", "*.ico", "mods/.claude-plugin/*.json", "mods/*/.claude-plugin/*.json", "mods/*/hooks/*", "mods/*/types/*"]

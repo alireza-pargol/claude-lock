@@ -359,6 +359,8 @@ class ClaudeLockTUI(App):
         Binding("g", "telegram", "Telegram"),
         Binding("o", "toggle_tokens", "Token saver"),
         Binding("O", "tokens_mode", "Saver mode", show=False),
+        Binding("n", "toggle_learn", "Learning"),
+        Binding("N", "learn_mode", "Learning mode", show=False),
         Binding("a", "approve", "Approve", show=False),
         Binding("d", "deny", "Deny", show=False),
         Binding("F", "freeze_one", "Freeze one", show=False),
@@ -405,6 +407,9 @@ class ClaudeLockTUI(App):
                     with Horizontal(classes="switchrow"):
                         yield Switch(id="sw-tok")
                         yield Static("[b]Token saver[/]  [dim](o · O mode)[/]", classes="sw-text", id="t-tok")
+                    with Horizontal(classes="switchrow"):
+                        yield Switch(id="sw-learn")
+                        yield Static("[b]Learning[/]  [dim](n · N mode)[/]", classes="sw-text", id="t-learn")
                     yield Static("", id="profile")
                 with Vertical(classes="card", id="live"):
                     yield Static("", id="live-body")
@@ -509,6 +514,7 @@ class ClaudeLockTUI(App):
             se.value = link == "ethernet"
             sk.value = it.get("ks", bool(s.killswitch))
             self.query_one("#sw-tok", Switch).value = it.get("tok", bool(s.tokens.get("enabled")))
+            self.query_one("#sw-learn", Switch).value = it.get("learn", bool(s.learn.get("enabled")))
         sl.disabled = not s.throne_installed
         sw.disabled = not (sl.value or s.wifi_lock)
         se.disabled = not (sl.value or s.wifi_lock)
@@ -527,6 +533,15 @@ class ClaudeLockTUI(App):
         else:
             tsub = "[dim]off · tool loading on demand and compaction between tasks for Claude Code[/]"
         self.query_one("#t-tok", Static).update(f"[b]Token saver[/]  [dim](o · O mode)[/]\n{tsub}")
+        ln = s.learn or {}
+        if ln.get("enabled"):
+            t = ln.get("trend")
+            lsub = f"[green]on[/] · {ln['mode']} · {ln['in_use']} rules in use"
+            lsub += f" · corrections {t['first']} → {t['lately']} per 10 messages" if t else \
+                f" · {ln['sessions']} sessions read" if ln.get("sessions") else ""
+        else:
+            lsub = "[dim]off · learns your corrections and preferences, opens each conversation with them[/]"
+        self.query_one("#t-learn", Static).update(f"[b]Learning[/]  [dim](n · N mode)[/]\n{lsub}")
         lock_sub = {"on": "[green]on[/] · pinned, blocked direct, watchdog armed",
                     "partial": "[yellow]partly on[/] · toggle off and on to repair",
                     "off": "[dim]off · Claude uses any route[/]"}[s.lock_state]
@@ -807,6 +822,27 @@ class ClaudeLockTUI(App):
         cur = (self.snap.tokens.get("mode") if self.snap else None) or "auto"
         nxt = MODES[(MODES.index(cur) + 1) % len(MODES)] if cur in MODES else "auto"
         self.run_op(self.ctl.tokens_mode, nxt, sudo=False)
+
+    @on(Switch.Changed, "#sw-learn")
+    def learn_switch(self, e: Switch.Changed) -> None:
+        self.action_toggle_learn(e.value)
+
+    def action_toggle_learn(self, want: bool | None = None) -> None:
+        s = self.snap
+        if not s:
+            return self._reset_switches()
+        on = self.intent.get("learn", bool(s.learn.get("enabled")))
+        want = (not on) if want is None else want
+        if want == on:
+            return
+        self.run_op(self.ctl.learn_on if want else self.ctl.learn_off, sudo=False, intent={"learn": want})
+
+    def action_learn_mode(self) -> None:
+        """Cycle on → frozen → off."""
+        from .learn import MODES
+        cur = (self.snap.learn.get("mode") if self.snap else None) or "on"
+        nxt = MODES[(MODES.index(cur) + 1) % len(MODES)] if cur in MODES else "on"
+        self.run_op(self.ctl.learn_mode, nxt, sudo=False)
 
     def _reset_switches(self) -> None:
         if self.snap:

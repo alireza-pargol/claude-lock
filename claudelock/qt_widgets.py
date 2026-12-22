@@ -20,11 +20,11 @@ I = {"lock": "\ue72e", "unlock": "\ue785", "wifi": "\ue701", "lan": "\ue839", "s
      "trash": "\ue74d", "send": "\ue724", "bell": "\uea8f", "terminal": "\ue756", "sync": "\ue895", "proxy": "\ue968",
      "traffic": "\ue8cb", "throne": "\ue713", "pin": "\ue707", "refresh": "\ue72c", "menu": "\ue700", "error": "\uea39",
      "stop": "\ue71a", "check": "\ue73e", "play": "\ue768", "question": "\ue9ce", "info": "\ue946", "warning": "\ue7ba",
-     "edit": "\ue70f", "down": "\ue70d", "up": "\ue70e", "tokens": "\ue945", "gauge": "\uec4a"}
+     "edit": "\ue70f", "down": "\ue70d", "up": "\ue70e", "tokens": "\ue945", "gauge": "\uec4a", "learn": "\ue7be"}
 EVENT_ICON = {"down": "error", "kill": "stop", "up": "check", "freeze": "pause", "resume": "play", "failover": "vpn",
               "exit": "pin", "link": "lan", "telegram": "send", "phone": "phone", "prompt": "question", "lock": "lock",
               "unlock": "unlock", "wifi": "wifi", "profile": "vpn", "sync": "sync", "throne": "refresh",
-              "tokens": "tokens"}
+              "tokens": "tokens", "learn": "learn"}
 
 LIGHT = dict(bg="#f6f5f4", card="#ffffff", line="#e4e2e0", text="#26262b", dim="#6a686e", hover="#f0eeec", field="#f3f2f1",
              accent="#1c71d8", track="#c0bdba", green="#1d7f4c", amber="#8a6000", red="#c01c28", blue="#1c71d8",
