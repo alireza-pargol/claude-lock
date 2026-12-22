@@ -183,6 +183,8 @@ def make_handler(ctl, fails: _Fails):
         else ctl.link_off() if "kind" in a and a["kind"] is None else (_ for _ in ()).throw(KeyError("kind")),
         "killswitch": lambda a: ctl.killswitch_on() if flag(a, "on") else ctl.killswitch_off(),
         "option": lambda a: ctl.set_option(**{k: v for k, v in a.items() if k in OPTION_KEYS}),
+        "tokens": lambda a: ctl.tokens_mode(str(a["mode"])) if "mode" in a
+        else ctl.tokens_on() if flag(a, "on") else ctl.tokens_off(),
     }
 
     class H(BaseHTTPRequestHandler):

@@ -633,6 +633,104 @@ def services_and_api():
     ok(wait(got.exists, 20) and got.read_text(encoding="utf-8") == evil + "|0" and not (TMP / "pwned").exists(),
        "a hostile message arrives unchanged and runs nothing")
 
+def token_saver():
+    from claudelock import cli, tokens
+    print("token saver: claude-lock installs the mod, sets its mode, and undoes only what it changed")
+    # a stand-in for `claude plugin …`: a registry, and settings.json edited as Claude Code does
+    reg = {"tokenban@my-tools": {"enabled": True}}
+    calls: list = []
+
+    def edit(fn):
+        d = json.loads(files.read_text(settings))
+        fn(d)
+        settings.write_text(json.dumps(d), encoding="utf-8")
+
+    def fake(*args, timeout=120, input=None):
+        calls.append(args)
+        if args[:2] == ("plugin", "list"):
+            return json.dumps([{"id": k, **v} for k, v in reg.items()])
+        verb, pid = args[1], args[2] if len(args) > 2 else ""
+        if verb == "install":
+            pid = tokens.ID
+            reg[pid] = {"enabled": True}
+            edit(lambda d: (d.setdefault("enabledPlugins", {}).update({pid: True}),
+                            d.setdefault("pluginConfigs", {}).update({pid: {"options": {"stateDir": args[-1].split("=", 1)[1]}}})))
+        elif verb in ("enable", "disable"):
+            reg[pid]["enabled"] = verb == "enable"
+            edit(lambda d: d.setdefault("enabledPlugins", {}).update({pid: verb == "enable"}))
+        elif verb == "uninstall":
+            reg.pop(pid)
+            edit(lambda d: d.get("enabledPlugins", {}).pop(pid, None))
+        return ""
+    tokens._claude = fake
+    tokens.find_claude = lambda fresh=False: r"C:\fake\claude.exe"
+    edit(lambda d: d.setdefault("enabledPlugins", {}).update({"tokenban@my-tools": True}))
+
+    proj = TMP / "claude/projects/p"
+    proj.mkdir(parents=True)
+    rows = [{"type": "assistant", "message": {"id": f"m{i}", "usage": {"input_tokens": 1000, "cache_read_input_tokens": 99_000,
+                                                                       "cache_creation_input_tokens": 0}}} for i in range(30)]
+    rows += [rows[0], {"type": "assistant", "isSidechain": True, "message": {"id": "side", "usage": {"input_tokens": 900_000}}}]
+    (proj / "a.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
+    ok(tokens.baseline() == 100_000, "the baseline is the mean context per request, each request once, subagents left out")
+    (proj / "a.jsonl").write_text("\n".join(json.dumps(r) for r in rows[:5]), encoding="utf-8")
+    ok(tokens.baseline() == 0, "too few requests make no baseline")
+    (proj / "a.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    st = c.tokens_status()
+    ok(not st["enabled"] and st["others"] == ["tokenban@my-tools"], "status reads settings.json, without running claude")
+    msg = c.tokens_on("balanced", log)
+    d = json.loads(files.read_text(settings))
+    ok(d["enabledPlugins"] == {"tokenban@my-tools": False, tokens.ID: True} and "tokenban@my-tools disabled" in msg,
+       "on: installs the mod and disables another copy, so only one compacts")
+    ok(d["pluginConfigs"][tokens.ID]["options"]["stateDir"] == str(config.STATE_DIR), "the mod is pointed at the state folder")
+    ok(d["autoCompactWindow"] == tokens.WINDOW and d["env"] == {"FOO": "سلام"} and d["model"] == "x",
+       "an unset autoCompactWindow is set; the rest of settings.json is kept")
+    ok((config.STATE_DIR / "settings.json.before-tokens").exists(), "settings.json is backed up first")
+    shared = json.loads(files.read_text(tokens.TOKENS))
+    ok(shared == {"mode": "balanced", "baseline": 100_000}, "mode and baseline go to tokens.json for the mod")
+    snap = core.snapshot_json(c.snapshot(check_proxy=False))
+    ok(snap["tokens"]["enabled"] and snap["tokens"]["mode"] == "balanced", "the API and the phone see it in the status")
+
+    (config.STATE_DIR / "tokens-live.json").write_text(json.dumps({
+        "updatedAt": time.time() * 1000, "mode": "balanced", "profile": "balanced", "context": 120_000, "trigger": 250_000,
+        "limits": [{"kind": "five_hour", "percentUsed": 41.6}, {"kind": "seven_day", "percentUsed": 12}],
+        "totals": {"requests": 40, "contextSum": 4_000_000, "compactions": 3}, "savedPercent": 18}), encoding="utf-8")
+    text = c.answer(["tokens"])
+    ok("5-hour 42% · weekly 12%" in text and "100k over 40 requests (before: 100k)" in text and "18%" in text,
+       "/cl tokens reports what the mod measured")
+    ok("saver" in c.answer(["tokens", "saver"]) and json.loads(files.read_text(tokens.TOKENS))["mode"] == "saver",
+       "/cl tokens saver changes the mode")
+    ok("Modes:" in c.answer(["tokens", "mode", "nonsense"]), "an unknown mode is refused with the list")
+    refused(lambda: tokens.set_mode("turbo"), "Unknown mode")
+    cli.main(["tokens", "mode", "quality"])
+    ok(json.loads(files.read_text(tokens.TOKENS)) == {"mode": "quality", "baseline": 100_000}, "claude-lock tokens mode quality")
+
+    calls.clear()
+    c.tokens_on(None, log)
+    ok(("plugin", "configure", tokens.ID, "--values-stdin") in calls and not any(a[1] == "install" for a in calls),
+       "on again: no second install, the option is refreshed")
+    msg = c.tokens_off(False, log)
+    d = json.loads(files.read_text(settings))
+    ok(d["enabledPlugins"] == {"tokenban@my-tools": True, tokens.ID: False} and "autoCompactWindow" not in d,
+       "off: the mod is disabled, the other copy comes back, autoCompactWindow goes")
+    edit(lambda d: d.update(autoCompactWindow=500_000))
+    c.tokens_on(None, log)
+    c.tokens_off(False, log)
+    ok(json.loads(files.read_text(settings))["autoCompactWindow"] == 500_000, "a window you chose yourself is never touched")
+    edit(lambda d: d.pop("autoCompactWindow"))
+    c.tokens_on(None, log)
+    calls.clear()
+    c.tokens_off(True, log)
+    ok(tokens.ID not in reg and ("plugin", "marketplace", "remove", tokens.MARKET) in calls
+       and not tokens.TOKENS.exists() and not tokens.OWN.exists(), "remove: uninstalled, its marketplace and files gone")
+    tokens.find_claude = lambda fresh=False: None
+    edit(lambda d: d["enabledPlugins"].update({tokens.ID: True}))
+    refused(lambda: c.tokens_off(False, log), "not found")
+    ok("tokens_on" in core.OPS and "tokens_mode" in core.OPS, "the windows can start them in the background")
+    mod = Path(tokens.__file__).with_name("tokenban")
+    ok((mod / ".claude-plugin/plugin.json").exists() and (mod / "hooks/register.tsx").exists(), "the mod ships inside the package")
+
 
 def desktop_app():
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -698,6 +796,16 @@ def desktop_app():
     ok(pressed("link_on", "ethernet"), "LAN only")
     w.sw_ks.sw.click()
     ok(pressed("killswitch_on"), "kill-switch")
+    w.sw_tok.sw.click()
+    ok(pressed("tokens_on"), "token saver")
+    w.c_tmode.activated.emit(3)
+    ok(pressed("tokens_mode", "saver"), "token saver mode")
+    demo.tokens = {"enabled": True, "mode": "saver", "fresh": True, "five_hour": 41.6, "seven_day": 12, "requests": 40,
+                   "mean": 100_000, "saved": 18, "baseline": 120_000, "compactions": 3}
+    w.intent.clear()
+    w.render(demo)
+    ok(w.sw_tok.sw.isChecked() and w.c_tmode.currentIndex() == 3 and "5-hour 42%" in w.r_tok.sub.text(),
+       "the token saver row shows the mod's numbers")
     for text, op, args in (("Freeze all", "freeze_sessions", ()), ("Resume all", "resume_all", ()), ("Approve", "answer_prompt", ("claude-x", True)),
                            ("Deny", "answer_prompt", ("claude-x", False)), ("Send test", "telegram_test", ()), ("Remove", "telegram_forget", ())):
         w.r_bot.expand(True)
@@ -828,6 +936,9 @@ def terminal_app():
             await pilot.press("l")
             await pilot.pause(0.2)
             ok(ops and ops[-1][0] == "lock_on", "its keys start the same actions")
+            await pilot.press("o")
+            await pilot.pause(0.2)
+            ok(ops[-1][0] == "tokens_on", "o turns the token saver on")
             app.save_screenshot(str(TMP / "tui.svg"))
     asyncio.run(go())
     text = (TMP / "tui.svg").read_text(encoding="utf-8").replace("&#160;", " ")
@@ -837,7 +948,7 @@ def terminal_app():
     core.Controller.start_op = real_start
 
 
-PARTS = {f.__name__: f for f in (actions, processes, services_and_api, desktop_app, terminal_app)}
+PARTS = {f.__name__: f for f in (actions, processes, services_and_api, token_saver, desktop_app, terminal_app)}
 if len(sys.argv) < 2:                                  # all parts, side by side, each in its own process and folder
     shutil.rmtree(TMP, ignore_errors=True)
     ps = [subprocess.Popen([PY, "-u", __file__, name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in PARTS]

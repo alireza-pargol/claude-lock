@@ -357,6 +357,8 @@ class ClaudeLockTUI(App):
         Binding("R", "resume", "Resume"),
         Binding("K", "kill_one", "Kill one", show=False),
         Binding("g", "telegram", "Telegram"),
+        Binding("o", "toggle_tokens", "Token saver"),
+        Binding("O", "tokens_mode", "Saver mode", show=False),
         Binding("a", "approve", "Approve", show=False),
         Binding("d", "deny", "Deny", show=False),
         Binding("F", "freeze_one", "Freeze one", show=False),
@@ -400,6 +402,9 @@ class ClaudeLockTUI(App):
                     with Horizontal(classes="switchrow"):
                         yield Switch(id="sw-ks")
                         yield Static(f"[b]{system.KS_LABEL}[/]  [dim](x)[/]", classes="sw-text", id="t-ks")
+                    with Horizontal(classes="switchrow"):
+                        yield Switch(id="sw-tok")
+                        yield Static("[b]Token saver[/]  [dim](o · O mode)[/]", classes="sw-text", id="t-tok")
                     yield Static("", id="profile")
                 with Vertical(classes="card", id="live"):
                     yield Static("", id="live-body")
@@ -503,6 +508,7 @@ class ClaudeLockTUI(App):
             sw.value = link == "wifi"
             se.value = link == "ethernet"
             sk.value = it.get("ks", bool(s.killswitch))
+            self.query_one("#sw-tok", Switch).value = it.get("tok", bool(s.tokens.get("enabled")))
         sl.disabled = not s.throne_installed
         sw.disabled = not (sl.value or s.wifi_lock)
         se.disabled = not (sl.value or s.wifi_lock)
@@ -510,6 +516,17 @@ class ClaudeLockTUI(App):
               else "[yellow]missing[/] · press x to load it again" if s.ks_wanted and s.killswitch is False
               else f"[dim]off · {system.KS_TOOL} rule that blocks leaks even if an app ignores the proxy[/]")
         self.query_one("#t-ks", Static).update(f"[b]{system.KS_LABEL}[/]  [dim](x)[/]\n{ks}")
+        tk = s.tokens or {}
+        if tk.get("enabled"):
+            tsub = f"[green]on[/] · {tk['mode']}" + (f" (now {tk['profile']})" if tk["mode"] == "auto" and tk.get("profile")
+                                                    else "")
+            if tk.get("requests"):
+                tsub += f" · saving ~{tk['saved']}% · mean context {tok(tk['mean'])}"
+                if tk.get("baseline"):
+                    tsub += f" (before {tok(tk['baseline'])})"
+        else:
+            tsub = "[dim]off · tool loading on demand and compaction between tasks for Claude Code[/]"
+        self.query_one("#t-tok", Static).update(f"[b]Token saver[/]  [dim](o · O mode)[/]\n{tsub}")
         lock_sub = {"on": "[green]on[/] · pinned, blocked direct, watchdog armed",
                     "partial": "[yellow]partly on[/] · toggle off and on to repair",
                     "off": "[dim]off · Claude uses any route[/]"}[s.lock_state]
@@ -769,6 +786,27 @@ class ClaudeLockTUI(App):
     @on(Switch.Changed, "#sw-ks")
     def ks_switch(self, e: Switch.Changed) -> None:
         self.action_toggle_killswitch(e.value)
+
+    @on(Switch.Changed, "#sw-tok")
+    def tok_switch(self, e: Switch.Changed) -> None:
+        self.action_toggle_tokens(e.value)
+
+    def action_toggle_tokens(self, want: bool | None = None) -> None:
+        s = self.snap
+        if not s:
+            return self._reset_switches()
+        on = self.intent.get("tok", bool(s.tokens.get("enabled")))
+        want = (not on) if want is None else want
+        if want == on:
+            return
+        self.run_op(self.ctl.tokens_on if want else self.ctl.tokens_off, sudo=False, intent={"tok": want})
+
+    def action_tokens_mode(self) -> None:
+        """Cycle auto → quality → balanced → saver → off."""
+        from .tokens import MODES
+        cur = (self.snap.tokens.get("mode") if self.snap else None) or "auto"
+        nxt = MODES[(MODES.index(cur) + 1) % len(MODES)] if cur in MODES else "auto"
+        self.run_op(self.ctl.tokens_mode, nxt, sudo=False)
 
     def _reset_switches(self) -> None:
         if self.snap:

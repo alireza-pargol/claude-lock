@@ -416,6 +416,7 @@ class Window(Adw.ApplicationWindow):
         page.append(self.build_sessions())
         page.append(self.build_live())
         page.append(self.build_smart())
+        page.append(self.build_tokens())
         page.append(self.build_stability())
         page.append(self.build_phone())
         page.append(self.build_telegram())
@@ -548,6 +549,64 @@ class Window(Adw.ApplicationWindow):
         self.fo_key = None
         g.add(self.r_failover)
         return g
+
+    def build_tokens(self) -> Gtk.Widget:
+        from .tokens import MODES
+        g = Adw.PreferencesGroup(title="Token saver", description="A mod for Claude Code in the terminal, the desktop "
+                                                                  "app's Code tab and VS Code: rarely used tools load on "
+                                                                  "demand, long conversations compact between tasks")
+        self.sw_tok = Adw.SwitchRow(title="Token saver")
+        self.sw_tok.add_prefix(Gtk.Image(icon_name="power-profile-power-saver-symbolic"))
+        self.sw_tok.connect("notify::active", self.on_tokens)
+        g.add(self.sw_tok)
+        self.row_tmode = Adw.ComboRow(title="Mode", model=Gtk.StringList.new([m.capitalize() for m in MODES]))
+        self.row_tmode.add_prefix(Gtk.Image(icon_name="speedometer-symbolic"))
+        self.row_tmode.connect("notify::selected", self.on_tokens_mode)
+        g.add(self.row_tmode)
+        self.r_tok = Adw.ActionRow(title="Usage")
+        self.r_tok.add_prefix(Gtk.Image(icon_name="utilities-system-monitor-symbolic"))
+        g.add(self.r_tok)
+        return g
+
+    def render_tokens(self, s: Snapshot):
+        from .tokens import MODE_HELP, MODES
+        tk = s.tokens or {}
+        on = self.intent.get("tok", bool(tk.get("enabled")))
+        self.sw_tok.set_active(on)
+        self.sw_tok.set_subtitle(("On · new sessions load it, running ones after /reload-plugins" if on else
+                                  f"Off · {', '.join(tk['others'])} is on instead" if tk.get("others") else "Off"))
+        mode = self.intent.get("tmode", tk.get("mode") or "auto")
+        self.row_tmode.set_selected(MODES.index(mode) if mode in MODES else 0)
+        self.row_tmode.set_subtitle(MODE_HELP.get(mode, "") + (f" · now {tk['profile']}" if mode == "auto"
+                                                              and tk.get("profile") else ""))
+        if not on:
+            self.r_tok.set_visible(False)
+            return
+        bits = []
+        if tk.get("fresh") and (tk.get("five_hour") is not None or tk.get("seven_day") is not None):
+            bits.append(f"5-hour {round(tk.get('five_hour') or 0)}% · weekly {round(tk.get('seven_day') or 0)}%")
+        if tk.get("requests"):
+            bits.append(f"saving ~{tk['saved']}% · mean context {tok(tk['mean'])}"
+                        + (f" (before {tok(tk['baseline'])})" if tk.get("baseline") else "")
+                        + f" · {tk['compactions']} compactions")
+        self.r_tok.set_subtitle(" · ".join(bits) or "Shows up after the first answer in a new session")
+        self.r_tok.set_visible(True)
+
+    def on_tokens(self, sw, _p):
+        if self.updating or not self.snap:
+            return
+        want = sw.get_active()
+        if want == self.intent.get("tok", bool(self.snap.tokens.get("enabled"))):
+            return
+        self.act(self.ctl.tokens_on if want else self.ctl.tokens_off, intent={"tok": want})
+
+    def on_tokens_mode(self, row, _p):
+        from .tokens import MODES
+        if self.updating or not self.snap:
+            return
+        mode = MODES[row.get_selected()]
+        if mode != self.intent.get("tmode", self.snap.tokens.get("mode") or "auto"):
+            self.act(self.ctl.tokens_mode, mode, intent={"tmode": mode})
 
     def build_stability(self) -> Gtk.Widget:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
@@ -937,6 +996,7 @@ class Window(Adw.ApplicationWindow):
         self.row_fmax.set_value(max(1, cfg.freeze_max // 60))
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
+        self.render_tokens(s)
         self.render_telegram(s)
         if time.time() - getattr(self, "phone_at", 0) > 15:
             self.phone_at = time.time()

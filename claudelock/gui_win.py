@@ -275,7 +275,7 @@ class Window(QMainWindow):
         pv.setContentsMargins(14, 8, 14, 26)
         pv.setSpacing(22)
         for w in (self.build_hero(), self.build_protection(), self.build_profile(), *self.build_sessions(), self.build_live(),
-                  self.build_smart(), *self.build_stability(), self.build_phone(), self.build_telegram(),
+                  self.build_smart(), self.build_tokens(), *self.build_stability(), self.build_phone(), self.build_telegram(),
                   self.build_activity()):
             pv.addWidget(w)
         pv.addStretch()
@@ -388,6 +388,53 @@ class Window(QMainWindow):
         self.r_failover = g.rows.add(Expander("Backup profiles", "Tried in order when the pinned profile stays down", "vpn",
                                               icon_button("add", self.add_failover, "Add a backup profile")))
         return g
+
+    def build_tokens(self) -> QWidget:
+        from .tokens import MODES
+        g = Group("Token saver", "A mod for Claude Code in the terminal, the desktop app's Code tab and VS Code: rarely "
+                                 "used tools load on demand, long conversations compact between tasks.")
+        self.sw_tok = g.rows.add(SwitchRow("Token saver", "", "tokens", self.on_tokens))
+        self.c_tmode = Combo()
+        self.c_tmode.addItems([m.capitalize() for m in MODES])
+        self.c_tmode.setAccessibleName("Token saver mode")
+        self.c_tmode.activated.connect(self.on_tokens_mode)
+        self.row_tmode = g.rows.add(Row("Mode", "", "gauge", self.c_tmode))
+        self.r_tok = g.rows.add(Row("Usage", "", "traffic"))
+        self.g_tokens = g
+        return g
+
+    def render_tokens(self, s: Snapshot) -> None:
+        from .tokens import MODE_HELP, MODES
+        tk = s.tokens or {}
+        on = self.intent.get("tok", bool(tk.get("enabled")))
+        self.sw_tok.set(on)
+        self.sw_tok.set_sub("On · new sessions load it, running ones after /reload-plugins" if on else
+                            f"Off · {', '.join(tk['others'])} is on instead" if tk.get("others") else "Off")
+        mode = self.intent.get("tmode", tk.get("mode") or "auto")
+        if not self.c_tmode.view().isVisible():
+            self.c_tmode.setCurrentIndex(MODES.index(mode) if mode in MODES else 0)
+        self.row_tmode.set_sub(MODE_HELP.get(mode, "") + (f" · now {tk['profile']}" if mode == "auto"
+                                                          and tk.get("profile") else ""))
+        bits = []
+        if tk.get("fresh") and (tk.get("five_hour") is not None or tk.get("seven_day") is not None):
+            bits.append(f"5-hour {round(tk.get('five_hour') or 0)}% · weekly {round(tk.get('seven_day') or 0)}%")
+        if tk.get("requests"):
+            bits.append(f"saving ~{tk['saved']}% · mean context {tok(tk['mean'])}"
+                        + (f" (before {tok(tk['baseline'])})" if tk.get("baseline") else "")
+                        + f" · {tk['compactions']} compactions")
+        self.r_tok.set_sub(" · ".join(bits) or "Shows up after the first answer in a new session")
+        self.r_tok.setVisible(on)
+        self.g_tokens.rows.lines()
+
+    def on_tokens(self, want: bool) -> None:
+        if self.snap:
+            self.act(self.ctl.tokens_on if want else self.ctl.tokens_off, intent={"tok": want})
+
+    def on_tokens_mode(self, i: int) -> None:
+        from .tokens import MODES
+        mode = MODES[i]
+        if self.snap and mode != self.intent.get("tmode", self.snap.tokens.get("mode") or "auto"):
+            self.act(self.ctl.tokens_mode, mode, intent={"tmode": mode})
 
     def build_stability(self) -> list[QWidget]:
         self.g_stab = Group("Stability", "Last 24 hours", card=False)
@@ -554,6 +601,7 @@ class Window(QMainWindow):
         self.render_hero(s)
         self.render_protection(s)
         self.render_smart()
+        self.render_tokens(s)
         self.render_telegram(s)
         if time.time() - self.phone_at > 15:
             self.phone_at = time.time()
