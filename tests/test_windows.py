@@ -375,7 +375,8 @@ def actions():
 def processes():
     print("freeze, thaw and end, for real, on our own dummy programs")
     TREE = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)']); time.sleep(60)"
-    a, b = dummy(TREE), dummy("import time; time.sleep(60)")
+    a, b = dummy(TREE), dummy("import time; print(1, flush=True); time.sleep(60)", stdout=subprocess.PIPE)
+    b.stdout.readline()                                 # up and running: one still starting makes threads we would miss
     kids = wait(lambda: len(k := psutil.Process(a.pid).children(recursive=True)) >= 2 and k)
     winproc.suspend(b.pid)
     winproc.suspend(b.pid)

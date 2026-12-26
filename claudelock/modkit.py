@@ -25,8 +25,8 @@ MARKET_OWN = STATE_DIR / "mods-own.json"            # {"market": true} once clau
 
 def _version(p: Path) -> tuple:
     for part in reversed(p.parts):
-        if re.fullmatch(r"\d+(\.\d+)+", part):
-            return tuple(int(x) for x in part.split("."))
+        if re.fullmatch(r"v?\d+(\.\d+)+", part):
+            return tuple(int(x) for x in part.lstrip("v").split("."))
     return ()
 
 
@@ -38,6 +38,11 @@ def candidates() -> list[str]:
     if shutil.which("claude"):
         found.append(shutil.which("claude"))
     found.append(str(home / ".local/bin" / exe))
+    if not system.WINDOWS:                              # not on the PATH of a desktop launcher or a systemd service
+        found.append(str(home / ".claude/local/claude"))
+        npm = [*home.glob(".nvm/versions/node/*/bin/claude"), *home.glob(".local/share/fnm/node-versions/*/installation/bin/claude")]
+        found += [str(p) for p in sorted(npm, key=_version, reverse=True)]
+        found += [str(home / ".npm-global/bin/claude"), "/usr/local/bin/claude", "/opt/homebrew/bin/claude"]
     bundles: list[Path] = []
     if system.WINDOWS:
         appdata = Path(os.environ.get("APPDATA", home / "AppData/Roaming"))

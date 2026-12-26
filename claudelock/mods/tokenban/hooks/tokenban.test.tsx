@@ -5,7 +5,8 @@ import { deferredTokens, mayDefer } from './tools'
 
 const NOW = Date.parse('2026-12-21T12:00:00Z')
 const MINUTE = 60_000
-const STATE = 'C:/state/claude-lock'
+// Absolute on the system the tests run on: elsewhere 'C:/…' counts as a relative path.
+const STATE = import.meta.url.match(/^file:\/\/\/[a-z]:/i) ? 'C:/state/claude-lock' : '/state/claude-lock'
 const iso = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString()
 const five = (percentUsed: number, hours = 2) => ({ kind: 'five_hour', percentUsed, resetsAt: iso(hours) })
 const week = (percentUsed: number, hours = 84) => ({ kind: 'seven_day', percentUsed, resetsAt: iso(hours) })

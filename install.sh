@@ -20,8 +20,8 @@ if [ "${1:-}" = "--uninstall" ]; then
   [ -s "$UNIT" ] && systemctl --user is-active --quiet claude-lock.service &&
     die "the lock is still on: run 'claude-lock off' first"
   if [ -x "$VENV/bin/python" ]; then
-    "$VENV/bin/python" -I -m claudelock.tokens --forget
-    "$VENV/bin/python" -I -m claudelock.learn --forget
+    "$VENV/bin/python" -I -m claudelock.tokens --forget || true
+    "$VENV/bin/python" -I -m claudelock.learn --forget || true
   fi
   rm -f "$BIN/claude-lock" "$BIN/claude-lock-sync" "$APPS/$APP_ID.desktop" "$ICONS/$APP_ID.svg" "$UNIT"
   rm -rf "$VENV"

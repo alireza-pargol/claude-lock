@@ -428,6 +428,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
+~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux
 cd mobile && flutter test
 ```
 

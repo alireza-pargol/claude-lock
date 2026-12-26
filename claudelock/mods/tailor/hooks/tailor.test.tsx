@@ -25,7 +25,8 @@ import {
 
 const NOW = Date.parse('2026-12-22T10:00:00Z')
 const MINUTE = 60_000
-const STATE = 'C:/state/claude-lock'
+// Absolute on the system the tests run on: elsewhere 'C:/…' counts as a relative path.
+const STATE = import.meta.url.match(/^file:\/\/\/[a-z]:/i) ? 'C:/state/claude-lock' : '/state/claude-lock'
 const PROJECT = 'c:/work/shop'
 let ids = 0
 const ctx = (sessionId = 'S1', project = PROJECT, now = NOW) => ({ project, sessionId, now, newId: () => `r${ids++}` })
