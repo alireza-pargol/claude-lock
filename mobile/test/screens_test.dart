@@ -22,11 +22,13 @@ import 'fake.dart';
 
 final _shot = GlobalKey();
 
-/// SHOTS=folder flutter test: also writes every screen as a picture, with real fonts.
+/// SHOTS=folder flutter test: also writes every screen as a picture.
 final _shots = Platform.environment['SHOTS'];
 
+/// The real fonts, from the Flutter that runs this: the default test font is twice as wide, so the
+/// layout would not be the one people see.
 Future<void> _fonts() async {
-  final dir = '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+  final dir = '${Platform.resolvedExecutable.split('/artifacts/').first}/artifacts/material_fonts';
   Future<ByteData> f(String n) async => ByteData.sublistView(await File('$dir/$n').readAsBytes());
   await (FontLoader('Roboto')..addFont(f('Roboto-Regular.ttf'))..addFont(f('Roboto-Medium.ttf'))..addFont(f('Roboto-Bold.ttf'))).load();
   await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
@@ -66,9 +68,7 @@ Finder toggle(String title) => find.descendant(of: find.ancestor(of: find.text(t
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    if (_shots != null) await _fonts();
-  });
+  setUpAll(_fonts);
 
   setUp(rootBundle.clear); // an answer cached by one test never arrives in the next
 
@@ -292,9 +292,9 @@ void main() {
   testWidgets('narrow phone with large text: nothing overflows', (t) async {
     final (m, _) = await open();
     for (final w in [live(m, (m) => Overview(m, onSessions: () {})), live(m, SessionsScreen.new), live(m, ControlScreen.new), const PhoneTab(checks: FakeChecks())]) {
-      t.platformDispatcher.textScaleFactorTestValue = 1.3;
-      await show(t, w, width: 320, height: 5000);
-      expect(t.takeException(), isNull);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      await show(t, w, width: 320, height: 9000);
+      expect(t.takeException(), isNull, reason: '$w');
     }
     t.platformDispatcher.clearTextScaleFactorTestValue();
   });
