@@ -76,6 +76,13 @@ def show_status(s: Snapshot) -> None:
                                                              if s.frozen.get("pids") else "")
                  + (f", [yellow]{len(s.interrupted) + len(s.orphans)} interrupted[/] [dim](claude-lock resume)[/]"
                     if s.interrupted or s.orphans else "")))
+    tk = s.tokens or {}
+    if tk.get("enabled"):
+        rows.append(("Token saver", f"[green]● on[/] {tk['mode']}" + (f" [dim](now {tk['profile']})[/]" if tk["mode"] == "auto"
+                                                                       and tk.get("profile") else "")
+                     + (f"  [dim]saving ~{tk['saved']}% · {tk['compactions']} compactions[/]" if tk.get("requests") else "")))
+    else:
+        rows.append(("Token saver", "[bright_black]○ off[/] [dim](claude-lock tokens on)[/]"))
     if console:
         t = Table.grid(padding=(0, 2))
         t.add_column(style="dim", justify="right")
@@ -250,6 +257,11 @@ def main(argv=None) -> None:
     tg.add_argument("--listen", action=argparse.BooleanOptionalAction, default=None,
                     help="answer /cl commands (only one program can read a bot's messages)")
     sub.add_parser("bot", help=argparse.SUPPRESS)
+    tk = sub.add_parser("tokens", help="the token saver mod for Claude Code: on, off, mode, status",
+                        description="modes: auto (from your 5-hour and weekly usage), quality, balanced, saver, off")
+    tk.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "remove", "mode"])
+    tk.add_argument("mode", nargs="?", choices=["auto", "quality", "balanced", "saver", "off"])
+    tk.add_argument("--json", action="store_true")
     ph = sub.add_parser("phone", help="the phone app: pair a phone (QR code), list or remove devices")
     ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair"])
     ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id")
@@ -434,6 +446,23 @@ def main(argv=None) -> None:
         if d["error"]:
             p(f" [red]✗ {d['error']}[/]")
         p()
+    elif a.cmd == "tokens":
+        from . import tokens
+        if a.action == "on":
+            run_action(c.tokens_on, a.mode)
+        elif a.action in ("off", "remove"):
+            run_action(c.tokens_off, a.action == "remove")
+        elif a.action == "mode":
+            if not a.mode:
+                for m in tokens.MODES:
+                    p(f"  [bold]{m:9}[/] [dim]{tokens.MODE_HELP[m]}[/]")
+                return
+            run_action(lambda progress: c.tokens_mode(a.mode, progress))
+        st = c.tokens_status()
+        if a.json:
+            print(json.dumps(st, indent=2))
+        elif a.action == "status":
+            p(tokens.summary(st))
     elif a.cmd == "phone":
         if a.action == "pair":
             d = c.phone_pair(a.arg or "Phone")

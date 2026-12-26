@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, sessions, system, telegram
+from . import config, files, sessions, system, telegram, tokens
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -33,7 +33,8 @@ OPS_DIR = STATE_DIR / "ops"                     # one result file per background
 OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitch_off", "set_profile", "sync",
        "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
-       "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt"}
+       "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
+       "tokens_off", "tokens_mode"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -122,6 +123,7 @@ class Snapshot:
     killswitch: bool | None = None          # the firewall rejects direct packets to Anthropic (live probe)
     ks_wanted: bool = False                 # kill_switch is on in the config
     telegram: dict = field(default_factory=dict)
+    tokens: dict = field(default_factory=dict)       # the token saver mod (tokens.status)
     direct: int = 0                         # sockets straight to Anthropic, bypassing the proxy
     exit: dict | None = None                # last exit check
     proxy: ProxyCheck | None = None
@@ -225,6 +227,7 @@ def snapshot_json(s: Snapshot) -> dict:
         "watchdog_view": dict(zip(("level", "text"), s.watchdog_view(config.load().interval))),
         "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error")}
         if s.telegram else None,
+        "tokens": s.tokens or None,
     }
 
 
@@ -322,6 +325,7 @@ class Controller:
         s.exit = self.exit_state()
         s.ks_wanted = cfg.kill_switch
         s.telegram = self.telegram_status()
+        s.tokens = self.tokens_status()
         try:
             s.watchdog = json.loads(files.read_text(WATCHDOG_STATE))
         except (OSError, ValueError):
@@ -772,6 +776,30 @@ class Controller:
         event("telegram", "Telegram bot removed")
         return "Bot removed"
 
+    # ---------- token saver ----------
+    def tokens_status(self) -> dict:
+        try:
+            return tokens.status(self.cfg.claude_settings)
+        except Exception:
+            return {}
+
+    def tokens_on(self, mode: str | None = None, progress: Progress = _noop) -> str:
+        with self._op("Turning the token saver on", progress) as report:
+            msg = tokens.turn_on(self.cfg.claude_settings, mode, report)
+        event("tokens", msg)
+        return msg
+
+    def tokens_off(self, remove: bool = False, progress: Progress = _noop) -> str:
+        with self._op("Turning the token saver off", progress) as report:
+            msg = tokens.turn_off(self.cfg.claude_settings, remove, report)
+        event("tokens", msg)
+        return msg
+
+    def tokens_mode(self, mode: str, progress: Progress = _noop) -> str:
+        msg = tokens.set_mode(mode)
+        event("tokens", msg)
+        return msg
+
     def _bot_service(self) -> None:
         unit = BOT_SERVICE_FILE
         if self.cfg.telegram_listen:
@@ -842,6 +870,17 @@ class Controller:
                 d = self.check_exit()
                 return f"Exit: {d.get('country')} {d.get('ip')} via {d.get('colo')}" if d.get("ok") \
                     else f"Exit check failed: {d['error']}"
+            if cmd == "tokens":
+                sub = [w.lower() for w in words[1:]]
+                if sub[:1] == ["on"]:
+                    return self.tokens_on()
+                if sub[:1] == ["off"]:
+                    return self.tokens_off()
+                if sub[:1] == ["mode"] or sub[:1] and sub[0] in tokens.MODES:
+                    mode = sub[-1] if sub else ""
+                    return self.tokens_mode(mode) if mode in tokens.MODES else \
+                        "Modes: " + " · ".join(tokens.MODES)
+                return tokens.summary(self.tokens_status())
             if cmd == "history":
                 h = self.history(24)
                 ok_ = sum(d["ok"] for d in h)
@@ -849,7 +888,7 @@ class Controller:
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
             return ("Claude Lock commands:\n/cl — status\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
                     "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl prompts — approvals waiting\n"
-                    "/cl approve [n] · /cl deny [n]")
+                    "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>")
         except OpError as e:
             return f"✗ {e}"
 

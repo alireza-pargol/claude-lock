@@ -422,7 +422,7 @@ try:
 except core.OpError as e:
     ok("Another program" in str(e), "a 409 conflict explains that another program reads the bot")
 txt = c.answer(["help"])
-ok("/cl sessions" in txt, "help text lists the commands")
+ok("/cl sessions" in txt and "/cl tokens" in txt, "help text lists the commands")
 c.telegram_forget()
 ok(not telegram.DEFAULT_ENV.exists() and not c.cfg.telegram, "remove: token deleted, alerts off")
 

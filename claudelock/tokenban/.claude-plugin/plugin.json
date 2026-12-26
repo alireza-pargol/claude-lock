@@ -1,0 +1,16 @@
+{
+  "name": "tokenban",
+  "version": "1.0.0",
+  "description": "Token saver for Claude Code: loads rarely used tools on demand, compacts long conversations between tasks, paces usage against the 5-hour and weekly limits",
+  "types": "./types/index.d.ts",
+  "author": { "name": "Alireza Fazlollahi" },
+  "license": "MIT",
+  "userConfig": {
+    "stateDir": {
+      "type": "string",
+      "title": "claude-lock state folder",
+      "description": "Folder where claude-lock keeps tokens.json (mode, baseline) and reads tokens-live.json. Empty: the mod keeps its own state.",
+      "default": ""
+    }
+  }
+}
