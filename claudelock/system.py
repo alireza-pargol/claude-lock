@@ -157,7 +157,10 @@ def hosts_block(names: list[str], state_dir: Path) -> None:
     text = HOSTS.read_text()
     if HOSTS_BEGIN in text:
         return
-    (state_dir / "hosts.before-lock").write_text(text)
+    backup = state_dir / "hosts.before-lock"          # replaced, not rewritten: the first version left it to root
+    tmp = backup.with_suffix(".tmp")
+    tmp.write_text(text)
+    files.replace(tmp, backup)
     block = [HOSTS_BEGIN] + [ln for h in names for ln in (f"0.0.0.0 {h}", f":: {h}")] + [HOSTS_END]
     new = text.rstrip("\n") + "\n\n" + "\n".join(block) + "\n"
     sudo_ok(["tee", str(HOSTS)], f"Blocking direct Claude access in {HOSTS_NAME}", new)

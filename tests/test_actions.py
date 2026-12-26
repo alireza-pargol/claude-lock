@@ -105,6 +105,14 @@ log = lambda m: None  # noqa: E731
 xray = next(p for p in c.throne.profiles() if p.core == "Xray")
 box = next(p for p in c.throne.profiles() if p.core == "sing-box" and p.server)
 
+print("a hosts backup this user cannot write (left by the first version, as root)")
+old_backup = core.STATE_DIR / "hosts.before-lock"
+old_backup.write_text("old")
+old_backup.chmod(0o400)
+system.hosts_block(["claude.ai"], core.STATE_DIR)
+ok(system.hosts_blocked() and old_backup.read_text() == "127.0.0.1 localhost\n", "is replaced, and the lock goes on")
+system.hosts_unblock()
+
 print("start from the copy as it is now")
 c.lock_off(log)
 ok(rule() is None, "off: rule removed")
