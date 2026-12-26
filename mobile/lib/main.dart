@@ -6,10 +6,14 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
-import 'dashboard.dart';
+import 'control.dart';
+import 'model.dart';
+import 'overview.dart';
 import 'pair.dart';
 import 'phone.dart';
+import 'sessions.dart';
 import 'store.dart';
+import 'widgets.dart';
 
 const repo = 'alireza-pargol/claude-lock';
 
@@ -17,14 +21,16 @@ void main() => runApp(const ClaudeLockApp());
 
 class ClaudeLockApp extends StatelessWidget {
   const ClaudeLockApp({super.key});
+
+  static ThemeData theme(Brightness b) => ThemeData(
+        useMaterial3: true,
+        colorSchemeSeed: const Color(0xFFD97757),
+        brightness: b,
+        cardTheme: const CardThemeData(elevation: 0),
+      );
+
   @override
   Widget build(BuildContext context) {
-    ThemeData theme(Brightness b) => ThemeData(
-          useMaterial3: true,
-          colorSchemeSeed: const Color(0xFFD97757),
-          brightness: b,
-          cardTheme: const CardThemeData(elevation: 0),
-        );
     return MaterialApp(
       title: 'Claude Lock',
       debugShowCheckedModeBanner: false,
@@ -41,25 +47,49 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   List<Computer> computers = [];
   int current = 0;
   int tab = 0;
   bool loaded = false;
   String version = '';
   Map<String, dynamic>? update; // newer GitHub release, if any
+  ComputerModel? model; // the computer on screen
 
   @override
   void initState() {
     super.initState();
-    Store.load().then((l) => setState(() {
-          computers = l;
-          loaded = true;
-        }));
+    WidgetsBinding.instance.addObserver(this);
+    Store.load().then((l) {
+      if (!mounted) return;
+      computers = l;
+      loaded = true;
+      _open(0);
+    });
     PackageInfo.fromPlatform().then((p) {
       setState(() => version = p.version);
       _checkUpdate();
     });
+  }
+
+  void _open(int i) {
+    model?.dispose();
+    current = computers.isEmpty ? 0 : i.clamp(0, computers.length - 1);
+    model = computers.isEmpty
+        ? null
+        : (ComputerModel(computers[current], onSaved: () => Store.save(computers))..start());
+    setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) =>
+      s == AppLifecycleState.resumed ? model?.start() : model?.stop(); // poll only while the app is on screen
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    model?.dispose();
+    super.dispose();
   }
 
   Future<void> _checkUpdate() async {
@@ -99,92 +129,156 @@ class _HomeState extends State<Home> {
   Future<void> _pair() async {
     final c = await Navigator.push<Computer>(context, MaterialPageRoute(builder: (_) => const PairScreen()));
     if (c == null) return;
-    setState(() {
-      computers.removeWhere((x) => x.name == c.name && x.hosts.join() == c.hosts.join());
-      computers.add(c);
-      current = computers.length - 1;
-      tab = 0;
-    });
+    // the same computer paired again: its certificate says so, whatever its name or address is now
+    for (final old in computers.where((x) => x.fingerprint == c.fingerprint).toList()) {
+      await Store.remove(computers, old);
+    }
+    computers.add(c);
     await Store.save(computers);
+    tab = 0;
+    _open(computers.length - 1);
   }
 
   Future<void> _remove(Computer c) async {
+    if (!await confirm(context, 'Forget ${c.name}?',
+        body: 'This phone is removed there too, if it can be reached now.', yes: 'Forget', danger: true)) {
+      return;
+    }
+    final api = Api(c);
+    try {
+      await api.action('unpair', {'id': c.deviceId}).timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // away from it: "Paired phones" on the computer still lists this one
+    }
+    api.close();
     await Store.remove(computers, c);
-    setState(() => current = 0);
+    if (mounted) _open(0);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final comp = computers.isEmpty ? null : computers[current.clamp(0, computers.length - 1)];
-    return Scaffold(
-      appBar: AppBar(
-        title: tab == 0 && computers.length > 1
-            ? DropdownButtonHideUnderline(
-                child: DropdownButton<int>(
-                  value: current,
-                  items: [
-                    for (var i = 0; i < computers.length; i++)
-                      DropdownMenuItem(value: i, child: Text(computers[i].name)),
+  Widget _computer(Widget Function(ComputerModel) screen) {
+    final m = model;
+    if (m == null) return _Welcome(onPair: _pair);
+    return ListenableBuilder(
+      listenable: m,
+      builder: (context, _) => m.st == null
+          ? _Offline(m, onPair: _pair)
+          : Column(children: [
+              if (m.busy != null) const LinearProgressIndicator(minHeight: 3),
+              if (m.error != null)
+                MaterialBanner(
+                  backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                  leading: const Icon(Icons.cloud_off_rounded),
+                  content: Text(m.error!),
+                  actions: [
+                    m.unpaired
+                        ? TextButton(onPressed: _pair, child: const Text('Pair again'))
+                        : TextButton(onPressed: () => _connection(m), child: const Text('Check')),
                   ],
-                  onChanged: (i) => setState(() => current = i ?? 0),
                 ),
-              )
-            : Text(tab == 0 ? (comp?.name ?? 'Claude Lock') : tab == 1 ? 'This phone' : 'About'),
-        actions: [
-          if (tab == 0)
-            IconButton(tooltip: 'Pair a computer', onPressed: _pair, icon: const Icon(Icons.add_link_rounded)),
-        ],
-      ),
-      body: Column(children: [
-        if (update != null)
-          MaterialBanner(
-            content: Text('Claude Lock ${update!['tag_name']} is available'),
-            leading: const Icon(Icons.system_update_rounded),
-            actions: [
-              TextButton(onPressed: () => setState(() => update = null), child: const Text('Later')),
-              FilledButton(onPressed: _install, child: const Text('Update')),
-            ],
-          ),
-        Expanded(
-          child: !loaded
-              ? const Center(child: CircularProgressIndicator())
-              : switch (tab) {
-                  0 => comp == null
-                      ? _Welcome(onPair: _pair)
-                      : Dashboard(
-                          key: ValueKey(comp.deviceId),
-                          computer: comp,
-                          onChanged: () => Store.save(computers),
-                          onUnpaired: () {},
-                        ),
-                  1 => const PhoneTab(),
-                  _ => _About(
-                      version: version,
-                      computers: computers,
-                      onRemove: _remove,
-                      onCheck: () async {
-                        await _checkUpdate();
-                        if (!context.mounted) return;
-                        if (update == null) {
-                          ScaffoldMessenger.of(context)
-                              .showSnackBar(const SnackBar(content: Text('You have the latest version')));
-                        }
-                      },
-                    ),
-                },
-        ),
-      ]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (i) => setState(() => tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.computer_rounded), label: 'Computer'),
-          NavigationDestination(icon: Icon(Icons.smartphone_rounded), label: 'This phone'),
-          NavigationDestination(icon: Icon(Icons.info_outline_rounded), label: 'About'),
-        ],
-      ),
+              Expanded(child: RefreshIndicator(onRefresh: () => m.refresh(all: true), child: screen(m))),
+            ]),
     );
   }
+
+  void _connection(ComputerModel m) => Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => Scaffold(
+                appBar: AppBar(title: const Text('Connection')),
+                body: ListView(padding: const EdgeInsets.all(14), children: [ConnectionCheck(m.api)]),
+              )));
+
+  static const _titles = ['Claude Lock', 'Sessions', 'Control', 'This phone', 'More'];
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: tab < 3 && computers.length > 1
+              ? DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    value: current,
+                    items: [
+                      for (final (i, c) in computers.indexed) DropdownMenuItem(value: i, child: Text(c.name)),
+                    ],
+                    onChanged: (i) => _open(i ?? 0),
+                  ),
+                )
+              : Text(tab == 0 ? model?.computer.name ?? _titles[0] : _titles[tab]),
+        ),
+        body: Column(children: [
+          if (update != null)
+            MaterialBanner(
+              content: Text('Claude Lock ${update!['tag_name']} is available'),
+              leading: const Icon(Icons.system_update_rounded),
+              actions: [
+                TextButton(onPressed: () => setState(() => update = null), child: const Text('Later')),
+                FilledButton(onPressed: _install, child: const Text('Update')),
+              ],
+            ),
+          Expanded(
+            child: !loaded
+                ? const Center(child: CircularProgressIndicator())
+                : switch (tab) {
+                    0 => _computer((m) => Overview(m, onSessions: () => setState(() => tab = 1))),
+                    1 => _computer(SessionsScreen.new),
+                    2 => _computer(ControlScreen.new),
+                    3 => PhoneTab(computerExit: model?.exit?['country'] as String?),
+                    _ => _More(
+                        version: version,
+                        computers: computers,
+                        model: model,
+                        onPair: _pair,
+                        onRemove: _remove,
+                        onConnection: model == null ? null : () => _connection(model!),
+                        onCheck: () async {
+                          await _checkUpdate();
+                          if (context.mounted && update == null) say(context, 'No newer version found');
+                        },
+                      ),
+                  },
+          ),
+        ]),
+        bottomNavigationBar: ListenableBuilder(
+          listenable: model ?? ValueNotifier(0),
+          builder: (context, _) => NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (i) => setState(() => tab = i),
+            destinations: [
+              const NavigationDestination(icon: Icon(Icons.shield_rounded), label: 'Overview'),
+              NavigationDestination(
+                  icon: Badge(
+                      isLabelVisible: model?.prompts.isNotEmpty ?? false,
+                      label: Text('${model?.prompts.length ?? 0}'),
+                      child: const Icon(Icons.terminal_rounded)),
+                  label: 'Sessions'),
+              const NavigationDestination(icon: Icon(Icons.tune_rounded), label: 'Control'),
+              const NavigationDestination(icon: Icon(Icons.smartphone_rounded), label: 'This phone'),
+              const NavigationDestination(icon: Icon(Icons.more_horiz_rounded), label: 'More'),
+            ],
+          ),
+        ),
+      );
+}
+
+class _Offline extends StatelessWidget {
+  const _Offline(this.m, {required this.onPair});
+  final ComputerModel m;
+  final VoidCallback onPair;
+  @override
+  Widget build(BuildContext context) => m.error == null
+      ? const Center(child: CircularProgressIndicator())
+      : ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
+          StatusHero(level: 'off', title: m.unpaired ? 'Not paired' : 'Not connected', detail: m.error!),
+          const SizedBox(height: 14),
+          Wrap(spacing: 8, children: [
+            FilledButton.icon(
+                onPressed: m.refresh, icon: const Icon(Icons.refresh_rounded), label: const Text('Try again')),
+            if (m.unpaired)
+              FilledButton.tonalIcon(
+                  onPressed: onPair, icon: const Icon(Icons.qr_code_scanner_rounded), label: const Text('Pair again')),
+          ]),
+          ConnectionCheck(m.api),
+        ]);
 }
 
 class _Welcome extends StatelessWidget {
@@ -200,7 +294,7 @@ class _Welcome extends StatelessWidget {
             Text('Claude Lock', style: Theme.of(context).textTheme.headlineSmall),
             const SizedBox(height: 8),
             const Text('Pair with Claude Lock on your computer to see its sessions, '
-                'freeze or resume them, and get its status anywhere.',
+                'switch the lock and its settings, and get its status anywhere.',
                 textAlign: TextAlign.center),
             const SizedBox(height: 24),
             FilledButton.icon(onPressed: onPair, icon: const Icon(Icons.qr_code_scanner_rounded),
@@ -210,47 +304,76 @@ class _Welcome extends StatelessWidget {
       );
 }
 
-class _About extends StatelessWidget {
-  const _About({required this.version, required this.computers, required this.onRemove, required this.onCheck});
+class _More extends StatelessWidget {
+  const _More({
+    required this.version,
+    required this.computers,
+    required this.model,
+    required this.onPair,
+    required this.onRemove,
+    required this.onConnection,
+    required this.onCheck,
+  });
   final String version;
   final List<Computer> computers;
+  final ComputerModel? model;
+  final VoidCallback onPair, onCheck;
   final Future<void> Function(Computer) onRemove;
-  final VoidCallback onCheck;
+  final VoidCallback? onConnection;
+
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(14), children: [
-        Card(
-          child: ListTile(
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
+        Section(
+          title: 'Computers',
+          trailing: FilledButton.tonalIcon(
+              onPressed: onPair, icon: const Icon(Icons.qr_code_scanner_rounded), label: const Text('Pair')),
+          children: [
+            for (final c in computers)
+              ListTile(
+                leading: const Icon(Icons.computer_rounded),
+                title: Text(c.name),
+                subtitle: Text([
+                  c.lastHost ?? c.hosts.first,
+                  if (model?.computer == c && model?.s['version'] != null)
+                    '${model!.windows ? 'Windows' : 'Linux'} · version ${model!.s['version']}',
+                ].join(' · ')),
+                trailing: IconButton(
+                  tooltip: 'Forget this computer',
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: () => onRemove(c),
+                ),
+              ),
+            if (computers.isEmpty) const ListTile(title: Text('None yet')),
+            if (onConnection != null)
+              ListTile(
+                leading: const Icon(Icons.network_check_rounded),
+                title: const Text('Check the connection'),
+                subtitle: const Text('Tries every address of the computer'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onConnection,
+              ),
+          ],
+        ),
+        Section(title: 'About', children: [
+          ListTile(
             leading: const Icon(Icons.shield_rounded),
             title: const Text('Claude Lock'),
-            subtitle: Text('Version $version · for Linux and Windows computers'),
+            subtitle: Text('Version $version'),
             trailing: TextButton(onPressed: onCheck, child: const Text('Check for updates')),
           ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          child: ListTile(
+          ListTile(
+            leading: const Icon(Icons.menu_book_rounded),
+            title: const Text('Guide'),
+            subtitle: const Text('How everything works, and what to do when it does not'),
+            onTap: () => launchUrl(Uri.parse('https://github.com/$repo#readme'), mode: LaunchMode.externalApplication),
+          ),
+          ListTile(
             leading: const Icon(Icons.code_rounded),
             title: const Text('Source and releases'),
             subtitle: const Text('github.com/$repo'),
-            onTap: () => launchUrl(Uri.parse('https://github.com/$repo/releases'),
-                mode: LaunchMode.externalApplication),
+            onTap: () =>
+                launchUrl(Uri.parse('https://github.com/$repo/releases'), mode: LaunchMode.externalApplication),
           ),
-        ),
-        const SizedBox(height: 16),
-        const Padding(padding: EdgeInsets.only(left: 4, bottom: 8), child: Text('Paired computers')),
-        for (final c in computers)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.computer_rounded),
-              title: Text(c.name),
-              subtitle: Text('${c.hosts.join(', ')} · port ${c.port}'),
-              trailing: IconButton(
-                tooltip: 'Forget this computer',
-                icon: const Icon(Icons.delete_outline_rounded),
-                onPressed: () => onRemove(c),
-              ),
-            ),
-          ),
-        if (computers.isEmpty) const Card(child: ListTile(title: Text('None yet'))),
+        ]),
       ]);
 }

@@ -202,15 +202,25 @@ yellow and says so.
 
 ## 8. Phone app
 
-Watch and control the lock from your phone — status, sessions (freeze, kill, resume), live
-checks, stability, activity, profile switch — and check your **phone's own** Claude route.
+Everything the desktop app does, from your phone, and a check of your **phone's own** Claude route.
+
+| Tab | What it does |
+|---|---|
+| **Overview** | the state, approvals waiting, a checkup of every part with a repair button next to what is broken, network, stability, activity |
+| **Sessions** | freeze, unfreeze, kill, resume: one or all |
+| **Control** | the lock, Wi-Fi / LAN only, kill-switch, profile, sync and restart of Throne, what happens on a drop, backup profiles, token saver, learning and its rules, Telegram, paired phones |
+| **This phone** | a guide to lock the phone itself, with a check for every step |
+| **More** | computers, a connection check, updates |
+
+Three things stay on the computer: turning phone access on, pairing a phone, and Telegram's proxy and
+forward command (a command that runs on your computer is never set from a phone).
 
 ### Install
 
 - **Android**: on the phone open the
   [latest release](https://github.com/alireza-pargol/claude-lock/releases/latest) and tap
   `claude-lock-X.Y.Z.apk`; allow installing from the browser if asked. Later versions install over
-  it, and the app tells you when one is out (*Update* in the banner, or *About → Check for
+  it, and the app tells you when one is out (*Update* in the banner, or *More → Check for
   updates*).
 - **iOS**: Apple allows no install from a link. The release's `-unsigned.ipa` can be installed with
   [SideStore](https://sidestore.io) or AltStore.
@@ -236,10 +246,11 @@ and turns red in a blocked country. Phones do not let one app control another, s
 lives in your phone's VPN app — Throne for Android, sing-box, v2rayNG, Hiddify, v2Box…:
 
 1. Add a route rule: the domains shown in the app (copy button) → your Claude profile, never
-   *direct*. They come from [`claudelock/rules.json`](claudelock/rules.json).
+   *direct*. They come from [`claudelock/rules.json`](claudelock/rules.json). **Check routes** asks each
+   domain which country it sees you in.
 2. Android: *VPN settings → your VPN app → Always-on VPN + Block connections without VPN* (the
    app opens that screen). That is the phone's kill-switch.
-3. Pull down to check again.
+3. **Test it**: stop the VPN, press the button, and the app tries to get out. Nothing may get through.
 
 ## 9. Telegram bot
 
@@ -415,7 +426,8 @@ claudelock/tokens.py     the token saver: installs the mod, its status, mode and
 claudelock/learn.py      learning: installs the mod, its status, mode, forget and reset
 claudelock/modkit.py     what both share: finding `claude`, installing and removing a mod
 claudelock/mods/         the mods themselves (TypeScript, loaded by Claude Code): tokenban, tailor
-mobile/                  the Flutter phone app
+mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
+mobile/lib/              its screens: overview, sessions, control, phone (the guide), pair, main (tabs, More)
 ```
 
 A new feature is a method on `Controller` (wrapped in `self._op(...)` if it changes Throne), added

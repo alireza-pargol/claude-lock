@@ -5,6 +5,7 @@ our own self-signed certificate; the phone pins that fingerprint, so nobody on t
 fake the traffic. Tokens are stored only as hashes and can be revoked one by one."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -152,6 +153,43 @@ def make_handler(ctl, fails: _Fails):
     from .core import events, snapshot_json
 
     seen_lock = threading.Lock()
+    cfg_seen = {"at": _config_stamp()}
+
+    def refresh_config() -> None:
+        """This service runs for days: take up what the desktop app or an editor changed meanwhile,
+        or the next option set from the phone would write the old values back."""
+        at = _config_stamp()
+        if at and at != cfg_seen["at"]:
+            new = config.load()
+            for f in dataclasses.fields(new):          # in place: Throne holds the same object
+                setattr(ctl.cfg, f.name, getattr(new, f.name))
+            cfg_seen["at"] = at
+
+    def forget_rule(rid) -> str:
+        """By id: the list may have changed since the phone drew it, so a number could hit another rule."""
+        ids = [r.get("id") for r in ctl.learn_status().get("rules", [])]
+        if rid not in ids:
+            raise OpError("That rule is already gone")
+        return ctl.learn_forget(ids.index(rid) + 1)
+
+    def telegram_save(a: dict) -> str:
+        """Never the forward command or the proxy: those run on, or steer, the computer itself."""
+        kw = {k: flag(a, k) for k in ("alerts", "listen") if k in a}
+        if "token" in a:
+            kw["token"] = str(a["token"])
+        if "chats" in a:
+            if not isinstance(a["chats"], list):
+                raise ValueError("chats must be a list")
+            kw["chats"] = [str(c) for c in a["chats"]]
+        if not kw:
+            raise KeyError("token, chats, alerts or listen")
+        return ctl.telegram_setup(**kw)
+
+    def telegram_detect(a: dict) -> dict:
+        found = ctl.telegram_detect(str(a.get("token") or ""))
+        return {"message": f"{len(found)} chat(s) found" if found else
+                "No chat yet: send /start to your bot in Telegram, then try again", "chats": found}
+
     last_write = {"t": 0.0}
 
     def one_or_all(a: dict, key: str, one, every):
@@ -182,13 +220,19 @@ def make_handler(ctl, fails: _Fails):
         "link": lambda a: ctl.link_on(a["kind"]) if a.get("kind") in ("wifi", "ethernet")
         else ctl.link_off() if "kind" in a and a["kind"] is None else (_ for _ in ()).throw(KeyError("kind")),
         "killswitch": lambda a: ctl.killswitch_on() if flag(a, "on") else ctl.killswitch_off(),
-        "option": lambda a: ctl.set_option(**{k: v for k, v in a.items() if k in OPTION_KEYS}),
+        "option": lambda a: ctl.set_option(**_options(a)),
         "tokens": lambda a: ctl.tokens_mode(str(a["mode"])) if "mode" in a
         else ctl.tokens_on() if flag(a, "on") else ctl.tokens_off(),
         "learn": lambda a: ctl.learn_mode(str(a["mode"])) if "mode" in a
-        else ctl.learn_forget(int(a["forget"])) if "forget" in a
+        else (forget_rule(a["forget"]) if isinstance(a["forget"], str) else ctl.learn_forget(int(a["forget"])))
+        if "forget" in a
         else ctl.learn_reset() if a.get("reset") is True
         else ctl.learn_on() if flag(a, "on") else ctl.learn_off(),
+        "telegram": telegram_save,
+        "telegram-detect": telegram_detect,
+        "telegram-test": lambda a: ctl.telegram_test(),
+        "telegram-forget": lambda a: ctl.telegram_forget(),
+        "unpair": lambda a: ctl.phone_unpair(str(a["id"])),
     }
 
     class H(BaseHTTPRequestHandler):
@@ -257,9 +301,15 @@ def make_handler(ctl, fails: _Fails):
             if not dev:
                 return
             try:
+                refresh_config()
                 if u.path == "/v1/status":
                     # addresses: the phone keeps its list current when the computer's IP changes
-                    return self._send(200, {**snapshot_json(ctl.snapshot()), "addresses": addresses()})
+                    return self._send(200, {
+                        **snapshot_json(ctl.snapshot()), "addresses": addresses(), "device": dev["id"],
+                        "version": __version__, "platform": "windows" if system.WINDOWS else "linux",
+                        "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
+                if u.path == "/v1/devices":
+                    return self._send(200, ctl.phone_status()["devices"])
                 if u.path == "/v1/events":
                     return self._send(200, events(int(q.get("n", ["40"])[0])))
                 if u.path == "/v1/history":
@@ -304,10 +354,12 @@ def make_handler(ctl, fails: _Fails):
             if not fn:
                 return self._send(404, {"error": "unknown action"})
             try:
-                msg = fn(body)
+                refresh_config()
+                res = fn(body)
+                res = res if isinstance(res, dict) else {"message": res}
                 from .core import event
-                event("phone", f"{dev['name']}: {name} → {msg}")
-                return self._send(200, {"ok": True, "message": msg})
+                event("phone", f"{dev['name']}: {name} → {res['message']}")
+                return self._send(200, {"ok": True, **res})
             except OpError as e:
                 return self._send(409, {"ok": False, "message": str(e)})
             except (KeyError, ValueError, TypeError) as e:
@@ -320,6 +372,28 @@ def make_handler(ctl, fails: _Fails):
 
 
 OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch")
+_OPTION_OK = {
+    "on_drop": lambda v: v in ("freeze", "kill"),
+    "freeze_max": lambda v: type(v) is int and 60 <= v <= 7200,
+    "auto_resume": lambda v: type(v) is bool,
+    "failover_profiles": lambda v: isinstance(v, list) and all(type(x) is int for x in v),
+    "failover_after": lambda v: type(v) is int and 10 <= v <= 3600,
+}
+
+
+def _options(a: dict) -> dict:
+    """Only settings the phone may change, only values the watchdog can use. The kill-switch has its own
+    action: writing its setting alone would not load the firewall rule."""
+    if not a or not all(k in _OPTION_OK and _OPTION_OK[k](v) for k, v in a.items()):
+        raise ValueError("unknown setting or value")
+    return a
+
+
+def _config_stamp() -> int:
+    try:
+        return config.CONFIG_FILE.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def _exit_msg(d: dict) -> str:

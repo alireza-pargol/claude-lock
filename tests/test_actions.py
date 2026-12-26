@@ -514,7 +514,44 @@ _, code, r = call("POST", "/v1/actions/nope", q["t"], {})
 ok(code == 404, "unknown action refused")
 _, code, r = call("POST", "/v1/actions/resume", q["t"], {"id": "doesnotexist"})
 ok(code == 409 and not r["ok"], "a failing action returns its message")
-ok(any(e["kind"] == "phone" and "Test phone: freeze" in e["msg"] for e in core.events(20)), "phone actions are in the activity log")
+
+print("phone API: the rest of what the desktop app can do")
+ok(st["platform"] == "linux" and st["version"] and st["device"] == pd["device"]["id"] and st["settings"]["on_drop"] in ("freeze", "kill"),
+   "status says which system, which version, and the settings")
+_, code, r = call("POST", "/v1/actions/option", q["t"], {"on_drop": "kill", "freeze_max": 300})
+ok(code == 200 and c.cfg.on_drop == "kill" and config.load().freeze_max == 300, "settings are saved")
+for bad in ({}, {"on_drop": "explode"}, {"freeze_max": 1}, {"auto_resume": "yes"}, {"kill_switch": False}, {"claude_settings": "/x"}):
+    _, code, r = call("POST", "/v1/actions/option", q["t"], bad)
+    ok(code == 400, f"refused: {bad}")
+other = config.load()                             # the desktop app, another process, changes something
+other.on_drop, other.failover_after = "freeze", 77
+config.save(other)
+_, code, r = call("POST", "/v1/actions/option", q["t"], {"auto_resume": False})
+now = config.load()
+ok(code == 200 and (now.on_drop, now.failover_after, now.auto_resume) == ("freeze", 77, False),
+   "a change from the phone keeps what the desktop app changed meanwhile")
+_, code, r = call("POST", "/v1/actions/tokens", q["t"], {"mode": "saver"})
+_, _, st = call("GET", "/v1/status", q["t"])
+ok(code == 200 and st["tokens"]["mode"] == "saver", "token saver mode from the phone")
+from claudelock import learn  # noqa: E402
+learn.LIVE.write_text(json.dumps({"updatedAt": 1, "rules": [{"id": "a", "text": "Rule A"}, {"id": "b", "text": "Rule B"}]}))
+_, code, r = call("POST", "/v1/actions/learn", q["t"], {"forget": "b"})
+ok(code == 200 and [x["id"] for x in learn.status(settings)["rules"]] == ["a"], "a learned rule is forgotten by its id")
+_, code, r = call("POST", "/v1/actions/learn", q["t"], {"forget": "b"})
+ok(code == 409, "one that is gone already takes no other rule with it")
+real_tg = telegram.api
+telegram.api = fake_api
+_, code, r = call("POST", "/v1/actions/telegram", q["t"], {"token": "123456:AAgoodtokenvalue", "chats": ["42"], "alerts": True, "forward": "rm -rf /", "proxy": "http://x"})
+ok(code == 200 and c.cfg.telegram and c.cfg.telegram_forward != "rm -rf /" and c.cfg.telegram_proxy != "http://x",
+   "Telegram is set up from the phone, but never a command or a proxy")
+_, _, st = call("GET", "/v1/status", q["t"])
+ok(st["telegram"]["has_token"] and st["telegram"]["chats"] == ["42"] and "123456:AAgoodtokenvalue" not in json.dumps(st), "its token never comes back")
+_, code, r = call("POST", "/v1/actions/telegram-forget", q["t"], {})
+ok(code == 200 and not c.cfg.telegram, "and removed again")
+telegram.api = real_tg
+_, code, devs = call("GET", "/v1/devices", q["t"])
+ok(code == 200 and [d["name"] for d in devs] == ["Test phone"] and "hash" not in devs[0], "paired phones are listed without secrets")
+ok(any(e["kind"] == "phone" and "Test phone: freeze" in e["msg"] for e in core.events(80)), "phone actions are in the activity log")
 import subprocess as _sp  # noqa: E402
 saved_run, saved_sp = system.run, system.subprocess
 system.run = lambda cmd, *a, **k: _sp.CompletedProcess(cmd, 1, "", "sudo: a password is required")
@@ -525,7 +562,8 @@ r = ORIG_SUDO(["true"])
 os.environ.pop("CLAUDE_LOCK_NOPROMPT")
 system.run, system.subprocess = saved_run, saved_sp
 ok(r.returncode == 1 and "sudo password on the computer" in r.stderr, "sudo never prompts for the API, it explains instead")
-c.phone_unpair(pd["device"]["id"])
+_, code, _ = call("POST", "/v1/actions/unpair", q["t"], {"id": pd["device"]["id"]})
+ok(code == 200, "the phone can remove its own pairing")
 _, code, _ = call("GET", "/v1/status", q["t"])
 ok(code == 401, "after unpairing the token stops working")
 srv.shutdown()

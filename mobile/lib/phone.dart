@@ -1,126 +1,253 @@
-// This phone: where do Claude and Claude Duet on it come out, and how to lock them to one route.
+// This phone: where Claude on it comes out, and a guide to lock it, where every step can be tested.
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'api.dart';
+import 'phone_checks.dart';
 import 'store.dart';
 import 'widgets.dart';
 
-const _system = MethodChannel('claudelock/system');
-
 class PhoneTab extends StatefulWidget {
-  const PhoneTab({super.key, this.rules});
-  final Map<String, dynamic>? rules; // fresher rules from a computer, if one is reachable
+  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit});
+  final PhoneChecks checks;
+  final String? computerExit; // the country Claude leaves from on the paired computer
   @override
   State<PhoneTab> createState() => _PhoneTabState();
 }
 
 class _PhoneTabState extends State<PhoneTab> {
-  PhoneExit? exit;
-  String? error;
-  bool checking = false;
-  Map<String, dynamic>? rules;
+  Map<String, dynamic> rules = const {};
+  Exit? main;
+  Map<String, Exit> routes = {};
+  bool? vpn;
+  Leak? leak;
+  final Set<String> running = {};
+
+  List<String> get domains => ((rules['domains_suffix'] as List?) ?? const []).cast<String>();
+  bool _blocked(String? c) => c != null && ((rules['blocked_countries'] as List?) ?? const []).contains(c.toUpperCase());
 
   @override
   void initState() {
     super.initState();
-    Store.bundledRules().then((r) => setState(() => rules = widget.rules ?? r));
-    _check();
-  }
-
-  Future<void> _check() async {
-    setState(() {
-      checking = true;
-      error = null;
+    Store.bundledRules().then((r) {
+      if (!mounted) return;
+      setState(() => rules = r);
+      _all();
     });
-    try {
-      final e = await PhoneExit.check();
-      if (mounted) setState(() => exit = e);
-    } on ApiError catch (e) {
-      if (mounted) setState(() => error = e.message);
-    }
-    if (mounted) setState(() => checking = false);
   }
 
-  bool get _bad =>
-      exit != null && ((rules?['blocked_countries'] as List?) ?? []).contains(exit!.country.toUpperCase());
+  Future<void> _step(String name, Future<void> Function() f) async {
+    if (running.contains(name)) return;
+    setState(() => running.add(name));
+    try {
+      await f();
+    } on PlatformException catch (e) {
+      if (mounted) say(context, '✗ ${e.message ?? 'That check is not possible on this phone'}');
+    } finally {
+      if (mounted) setState(() => running.remove(name));
+    }
+  }
+
+  Future<void> _all() => Future.wait([
+        _step('main', () async => main = await widget.checks.exit('claude.ai')),
+        _step('vpn', () async => vpn = await widget.checks.vpnOn()),
+      ]);
+
+  Future<void> _routes() => _step('routes', () async {
+        final r = await Future.wait(domains.map(widget.checks.exit));
+        routes = {for (final (i, d) in domains.indexed) d: r[i]};
+        if (routes['claude.ai'] != null) main = routes['claude.ai'];
+      });
+
+  Future<void> _leakTest() => _step('leak', () async => leak = await widget.checks.leak());
+
+  (String, String) _route(String d) {
+    final e = routes[d];
+    if (running.contains('routes')) return ('Checking…', 'busy');
+    if (e == null) return ('Not checked yet', 'off');
+    if (!e.reached) return ('No answer: ${e.error}', 'off');
+    if (e.country == null) return ('Reachable, but it does not tell the country', 'off');
+    if (_blocked(e.country)) return ('${e.country} · ${e.ip} · a blocked region', 'bad');
+    if (main?.country != null && e.country != main!.country) return ('${e.country} · another route than claude.ai', 'warn');
+    return ('${e.country} · ${e.ip}', 'ok');
+  }
+
+  static const _leakText = {
+    Leak.safe: ('Nothing got out without the VPN: the kill-switch works', 'ok'),
+    Leak.leaks: ('This phone still reached the internet without the VPN', 'bad'),
+    Leak.vpnOn: ('The VPN is still on: turn it off, then test again', 'warn'),
+    Leak.noNetwork: ('No Wi-Fi or mobile data, so the test says nothing', 'warn'),
+  };
+
+  Widget _result(String step, (String, String)? r) => running.contains(step)
+      ? const ListTile(leading: SizedBox(width: 24), title: Text('Checking…'), trailing: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)))
+      : r == null
+          ? const SizedBox()
+          : StatusRow(
+              r.$2 == 'ok' ? Icons.check_circle_rounded : r.$2 == 'bad' ? Icons.cancel_rounded : Icons.info_rounded, r.$1, '', r.$2);
 
   @override
   Widget build(BuildContext context) {
-    final domains = ((rules?['domains_suffix'] as List?) ?? []).cast<String>();
-    final level = checking ? 'busy' : error != null ? 'bad' : _bad ? 'bad' : exit != null ? 'ok' : 'off';
+    final e = main, busy = running.contains('main'), bad = _blocked(e?.country);
+    final level = busy || e == null ? 'busy' : !e.reached || bad ? 'bad' : vpn == false ? 'warn' : 'ok';
+    final other = widget.computerExit;
     return RefreshIndicator(
-      onRefresh: _check,
+      onRefresh: _all,
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
         StatusHero(
           level: level,
-          title: checking
+          title: busy || e == null
               ? 'Checking…'
-              : error != null
+              : !e.reached
                   ? 'No route'
-                  : _bad
+                  : bad
                       ? 'Wrong country'
-                      : 'Claude route OK',
-          detail: error ??
-              (exit == null
-                  ? ''
-                  : _bad
-                      ? 'Claude and Duet on this phone come out in ${exit!.country}, a blocked region. '
-                          'Switch the profile in Throne.'
-                      : 'Claude and Duet on this phone come out in ${exit!.country}'),
-          chips: [if (exit != null) ...[exit!.ip, 'Cloudflare ${exit!.colo}']],
+                      : vpn == false
+                          ? 'VPN is off'
+                          : 'Claude route OK',
+          detail: busy || e == null
+              ? ''
+              : !e.reached
+                  ? 'claude.ai cannot be reached from this phone: ${e.error}'
+                  : bad
+                      ? 'Claude on this phone comes out in ${e.country}, a blocked region. Switch the profile in your VPN app.'
+                      : vpn == false
+                          ? 'Claude on this phone uses your real address (${e.country ?? '?'}).'
+                          : 'Claude on this phone comes out in ${e.country ?? 'an unknown country'}',
+          chips: [
+            if (e?.ip != null) e!.ip!,
+            if (vpn != null) vpn! ? 'VPN on' : 'VPN off',
+            if (e?.country != null && (other ?? '') != '') e!.country == other ? 'same as the computer' : 'computer: $other',
+          ],
         ),
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
-            onPressed: checking ? null : _check, icon: const Icon(Icons.refresh_rounded), label: const Text('Check again')),
-        Section(
+            onPressed: running.isEmpty ? _all : null, icon: const Icon(Icons.refresh_rounded), label: const Text('Check again')),
+        const Section(
           title: 'Lock this phone',
-          subtitle: 'Phones do not let one app control another, so the lock lives in your VPN app',
+          subtitle: 'Phones do not let one app control another, so the lock lives in your VPN app. '
+              'Do each step, then press its button.',
+          children: [],
+        ),
+        _Step(
+          number: 1,
+          title: 'Turn on your VPN app',
+          text: 'Throne, sing-box, v2rayNG or Hiddify, with your Claude profile chosen.',
+          level: running.contains('vpn') ? 'busy' : vpn == null ? 'off' : vpn! ? 'ok' : 'bad',
+          button: 'Check VPN',
+          onPressed: running.contains('vpn') ? null : () => _step('vpn', () async => vpn = await widget.checks.vpnOn()),
           children: [
-            const ListTile(
-              leading: CircleAvatar(child: Text('1')),
-              title: Text('In Throne (or sing-box / v2rayNG / Hiddify): add a route rule'),
-              subtitle: Text('Domains below → your Claude profile, exactly like "Claude lock (pinned)" on the computer. '
-                  'Never "direct" for these.'),
-            ),
-            ListTile(
-              leading: const SizedBox(width: 40),
-              title: Text(domains.join('\n'), style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
-              trailing: IconButton(
-                tooltip: 'Copy',
-                icon: const Icon(Icons.copy_rounded),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: domains.join('\n')));
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Domains copied')));
-                },
-              ),
-            ),
-            if (Platform.isAndroid)
-              ListTile(
-                leading: const CircleAvatar(child: Text('2')),
-                title: const Text('Android kill-switch'),
-                subtitle: const Text('VPN settings → Throne ⚙ → turn on "Always-on VPN" and '
-                    '"Block connections without VPN". Then nothing leaves the phone when Throne is off.'),
-                trailing: const Icon(Icons.open_in_new_rounded),
-                onTap: () => _system.invokeMethod('openVpnSettings'),
-              )
-            else
-              const ListTile(
-                leading: CircleAvatar(child: Text('2')),
-                title: Text('iOS kill-switch'),
-                subtitle: Text('In your VPN app turn on "On demand" / "Include all networks" '
-                    'so traffic never leaves without it.'),
-              ),
-            const ListTile(
-              leading: CircleAvatar(child: Text('3')),
-              title: Text('Check'),
-              subtitle: Text('Pull down here: the country above must be the one of your Claude profile.'),
-            ),
+            _result('vpn', vpn == null ? null : vpn! ? ('A VPN is on', 'ok') : ('No VPN is on', 'bad')),
           ],
         ),
+        _Step(
+          number: 2,
+          title: 'Send Claude through it',
+          text: 'Add a route rule in that app: these domains → your Claude profile, never "direct".',
+          level: running.contains('routes')
+              ? 'busy'
+              : routes.isEmpty
+                  ? 'off'
+                  : domains.any((d) => _route(d).$2 == 'bad')
+                      ? 'bad'
+                      : domains.any((d) => _route(d).$2 == 'warn')
+                          ? 'warn'
+                          : domains.any((d) => _route(d).$2 == 'ok')
+                              ? 'ok'
+                              : 'bad',
+          button: 'Check routes',
+          onPressed: running.contains('routes') || domains.isEmpty ? null : _routes,
+          extra: TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: domains.join('\n')));
+              say(context, 'Domains copied');
+            },
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('Copy domains'),
+          ),
+          children: [
+            for (final d in domains)
+              StatusRow(Icons.language_rounded, d, _route(d).$1, _route(d).$2),
+          ],
+        ),
+        _Step(
+          number: 3,
+          title: 'Block everything without the VPN',
+          text: Platform.isAndroid
+              ? 'In VPN settings, open ⚙ next to your VPN app and turn on "Always-on VPN" and "Block connections without VPN".'
+              : 'In your VPN app turn on "On demand" and "Include all networks", if it has them.',
+          level: running.contains('leak') ? 'busy' : leak == null ? 'off' : _leakText[leak]!.$2,
+          button: 'Test it',
+          onPressed: running.contains('leak')
+              ? null
+              : () async {
+                  if (await confirm(context, 'Test the kill-switch',
+                      body: '1. Stop the VPN in its own app.\n2. Come back here and press Test.\n\n'
+                          'The app then tries to reach the internet; with the kill-switch on, nothing gets through. '
+                          'Turn the VPN on again afterwards.',
+                      yes: 'Test')) {
+                    _leakTest();
+                  }
+                },
+          extra: Platform.isAndroid
+              ? TextButton.icon(
+                  onPressed: () => _step('open', widget.checks.openVpnSettings),
+                  icon: const Icon(Icons.open_in_new_rounded),
+                  label: const Text('VPN settings'))
+              : null,
+          children: [_result('leak', leak == null ? null : _leakText[leak])],
+        ),
       ]),
+    );
+  }
+}
+
+class _Step extends StatelessWidget {
+  const _Step({
+    required this.number,
+    required this.title,
+    required this.text,
+    required this.level,
+    required this.button,
+    required this.onPressed,
+    this.extra,
+    this.children = const [],
+  });
+  final int number;
+  final String title, text, level, button;
+  final VoidCallback? onPressed;
+  final Widget? extra;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = levelColor(level), t = Theme.of(context);
+    final done = level == 'ok';
+    return Card(
+      margin: const EdgeInsets.only(top: 10),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          ListTile(
+            leading: CircleAvatar(
+              backgroundColor: level == 'off' ? t.colorScheme.surfaceContainerHighest : c.withValues(alpha: .18),
+              foregroundColor: level == 'off' ? t.colorScheme.onSurface : c,
+              child: done ? const Icon(Icons.check_rounded) : Text('$number'),
+            ),
+            title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(text),
+          ),
+          ...children,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+              if (extra != null) extra!,
+              FilledButton.tonal(onPressed: onPressed, child: Text(button)),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
 }

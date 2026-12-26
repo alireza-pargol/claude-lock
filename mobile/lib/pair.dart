@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'api.dart';
+import 'widgets.dart';
 
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key});
@@ -15,6 +16,7 @@ class _PairScreenState extends State<PairScreen> {
   final scanner = MobileScannerController(formats: const [BarcodeFormat.qrCode]);
   bool checking = false;
   String? error;
+  Computer? tried; // a good code whose computer did not answer: test its addresses here
 
   @override
   void dispose() {
@@ -29,13 +31,20 @@ class _PairScreenState extends State<PairScreen> {
       setState(() => error = 'That is not a Claude Lock pairing code.');
       return;
     }
+    await _connect(c);
+  }
+
+  Future<void> _connect(Computer c) async {
+    if (checking) return;
     setState(() {
       checking = true;
       error = null;
+      tried = null;
     });
     await scanner.stop();
+    final api = Api(c);
     try {
-      final st = await Api(c).get('/v1/status') as Map; // proves address, certificate and token in one go
+      final st = await api.get('/v1/status') as Map; // proves address, certificate and token in one go
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('✓ Paired with ${c.name}: ${(st['health'] as Map)['title']}')));
@@ -45,14 +54,21 @@ class _PairScreenState extends State<PairScreen> {
       setState(() {
         checking = false;
         error = e.message;
+        if (!e.unpaired) tried = c;
       });
       await scanner.start();
+    } finally {
+      api.close();
     }
   }
 
   Future<void> _paste() async {
     final d = await Clipboard.getData('text/plain');
-    if (d?.text != null) _try(d!.text!);
+    if ((d?.text ?? '').trim().isEmpty) {
+      if (mounted) say(context, 'The clipboard is empty: copy the link first');
+      return;
+    }
+    _try(d!.text!);
   }
 
   @override
@@ -96,6 +112,13 @@ class _PairScreenState extends State<PairScreen> {
             color: t.colorScheme.errorContainer,
             margin: const EdgeInsets.only(top: 16),
             child: ListTile(leading: const Icon(Icons.error_outline_rounded), title: Text(error!)),
+          ),
+        if (tried != null) ConnectionCheck(Api(tried!), key: ValueKey(tried!.deviceId)),
+        if (tried != null)
+          TextButton.icon(
+            onPressed: checking ? null : () => _connect(tried!),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Try pairing again'),
           ),
         const SizedBox(height: 16),
         OutlinedButton.icon(

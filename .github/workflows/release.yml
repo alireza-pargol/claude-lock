@@ -59,6 +59,7 @@ jobs:
             echo "::warning::no signing key secret: this test build is debug-signed"
           fi
       - run: flutter pub get
+      - run: flutter test
       - run: dart run flutter_launcher_icons
       - run: flutter build apk --release
       - run: mv build/app/outputs/flutter-apk/app-release.apk "claude-lock-${{ needs.version.outputs.v }}.apk"

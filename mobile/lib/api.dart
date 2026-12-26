@@ -75,14 +75,13 @@ class Api {
   final Computer computer;
   HttpClient? _http; // one client, kept alive between polls (no new TLS handshake every few seconds)
 
-  HttpClient get _client {
-    final c = _http ??= HttpClient(context: SecurityContext(withTrustedRoots: false))
-      ..connectionTimeout = const Duration(seconds: 6)
-      ..idleTimeout = const Duration(seconds: 30)
-      // The computer's certificate is self-signed; trust exactly the one from the QR code and nothing else.
-      ..badCertificateCallback = (cert, host, port) => sha256.convert(cert.der).toString() == computer.fingerprint;
-    return c;
-  }
+  HttpClient get _client => _http ??= _newClient();
+
+  HttpClient _newClient() => HttpClient(context: SecurityContext(withTrustedRoots: false))
+    ..connectionTimeout = const Duration(seconds: 6)
+    ..idleTimeout = const Duration(seconds: 30)
+    // The computer's certificate is self-signed; trust exactly the one from the QR code and nothing else.
+    ..badCertificateCallback = (cert, host, port) => sha256.convert(cert.der).toString() == computer.fingerprint;
 
   void close() {
     _http?.close(force: true);
@@ -98,9 +97,32 @@ class Api {
 
   Future<dynamic> get(String path) => _request('GET', path);
 
-  Future<String> action(String name, [Map<String, dynamic> body = const {}]) async {
-    final r = await _request('POST', '/v1/actions/$name', body: body, timeout: const Duration(seconds: 120));
-    return (r as Map)['message']?.toString() ?? 'Done';
+  /// {"message": …} and, for a few actions, more.
+  Future<Map> action(String name, [Map<String, dynamic> body = const {}]) async =>
+      (await _request('POST', '/v1/actions/$name', body: body, timeout: const Duration(seconds: 120))) as Map;
+
+  /// Tries one address: how long it took, or why it did not answer.
+  Future<Probe> probe(String host) async {
+    final c = _newClient();
+    final t0 = DateTime.now();
+    try {
+      final req = await c.getUrl(Uri.https('$host:${computer.port}', '/v1/ping')).timeout(const Duration(seconds: 6));
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      await res.drain<void>();
+      return Probe(host, ms: DateTime.now().difference(t0).inMilliseconds);
+    } on HandshakeException {
+      return Probe(host, why: 'Another certificate than when you paired');
+    } catch (e) {
+      final s = '$e'.toLowerCase();
+      return Probe(host,
+          why: s.contains('refused')
+              ? 'Refused: is Phone access on there?'
+              : s.contains('unreachable') || s.contains('no route')
+                  ? 'No route from this network'
+                  : 'No answer');
+    } finally {
+      c.close(force: true);
+    }
   }
 
   /// The computer's current addresses (sent with every status): keep the list fresh when its IP changes.
@@ -169,30 +191,10 @@ class Api {
   }
 }
 
-/// What Claude apps on THIS phone look like from outside (Cloudflare trace via claude.ai itself).
-class PhoneExit {
-  PhoneExit(this.ip, this.country, this.colo);
-  final String ip, country, colo;
-
-  static Future<PhoneExit> check() async {
-    final c = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-    try {
-      final req = await c.getUrl(Uri.parse('https://claude.ai/cdn-cgi/trace'));
-      final res = await req.close().timeout(const Duration(seconds: 12));
-      final text = await res.transform(utf8.decoder).join();
-      final kv = <String, String>{};
-      for (final line in const LineSplitter().convert(text)) {
-        final i = line.indexOf('=');
-        if (i > 0) kv[line.substring(0, i)] = line.substring(i + 1);
-      }
-      if (kv['ip'] == null) throw ApiError('No answer from claude.ai');
-      return PhoneExit(kv['ip']!, kv['loc'] ?? '?', kv['colo'] ?? '');
-    } on ApiError {
-      rethrow;
-    } catch (e) {
-      throw ApiError('claude.ai cannot be reached from this phone right now ($e)');
-    } finally {
-      c.close(force: true);
-    }
-  }
+class Probe {
+  Probe(this.host, {this.ms, this.why});
+  final String host;
+  final int? ms;
+  final String? why;
+  bool get ok => ms != null;
 }

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'api.dart';
+import 'model.dart';
+
 const levelColors = {
   'ok': Color(0xFF2EC27E),
   'bad': Color(0xFFE01B24),
@@ -167,7 +170,7 @@ class StatusRow extends StatelessWidget {
   Widget build(BuildContext context) => ListTile(
         leading: Icon(icon),
         title: Text(title),
-        subtitle: Text(subtitle),
+        subtitle: subtitle.isEmpty ? null : Text(subtitle),
         trailing: level == null ? null : Dot(level),
         onTap: onTap,
       );
@@ -282,4 +285,173 @@ class _BarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BarsPainter old) => old.hours != hours;
+}
+
+// ---------- acting on the computer ----------
+void say(BuildContext context, String text) => ScaffoldMessenger.of(context)
+  ..hideCurrentSnackBar()
+  ..showSnackBar(SnackBar(content: Text(text)));
+
+Future<bool> confirm(BuildContext context, String title, {String? body, String yes = 'Yes', bool danger = false}) async {
+  final c = Theme.of(context).colorScheme;
+  return await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: Text(title),
+          content: body == null ? null : Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+            FilledButton(
+              style: danger ? FilledButton.styleFrom(backgroundColor: c.error, foregroundColor: c.onError) : null,
+              onPressed: () => Navigator.pop(d, true),
+              child: Text(yes),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+/// Runs an action on the computer and says how it went. Null when it failed.
+Future<Map?> run(BuildContext context, ComputerModel m, String name,
+    {Map<String, dynamic> body = const {}, String? label, Map<String, Object?> show = const {}, bool quiet = false}) async {
+  final bar = ScaffoldMessenger.of(context);
+  void tell(String t) => bar
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(t)));
+  try {
+    final r = await m.act(name, body: body, label: label, show: show);
+    if (!quiet) tell('✓ ${r['message'] ?? 'Done'}');
+    return r;
+  } on ApiError catch (e) {
+    tell('✗ ${e.message}');
+    return null;
+  }
+}
+
+class Toggle extends StatelessWidget {
+  const Toggle(this.icon, this.title, this.subtitle, this.value, this.onChanged, {super.key});
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+        secondary: Icon(icon),
+        title: Text(title),
+        subtitle: subtitle == null ? null : Text(subtitle!),
+        value: value,
+        onChanged: onChanged,
+      );
+}
+
+/// A row that opens a short list of choices.
+class Choice<T> extends StatelessWidget {
+  const Choice(this.icon, this.title, this.value, this.options, this.onPicked, {super.key, this.help = const {}});
+  final IconData icon;
+  final String title;
+  final T value;
+  final Map<T, String> options;
+  final Map<T, String> help;
+  final ValueChanged<T>? onPicked;
+  @override
+  Widget build(BuildContext context) => ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: Text([options[value] ?? '$value', if (help[value] != null) help[value]!].join(' · ')),
+        trailing: const Icon(Icons.expand_more_rounded),
+        enabled: onPicked != null,
+        onTap: () async {
+          final v = await showModalBottomSheet<T>(
+            context: context,
+            showDragHandle: true,
+            isScrollControlled: true,
+            builder: (c) => SafeArea(
+              child: ListView(shrinkWrap: true, children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ),
+                for (final o in options.entries)
+                  ListTile(
+                    title: Text(o.value),
+                    subtitle: help[o.key] == null ? null : Text(help[o.key]!),
+                    trailing: o.key == value ? const Icon(Icons.check_rounded) : null,
+                    onTap: () => Navigator.pop(c, o.key),
+                  ),
+              ]),
+            ),
+          );
+          if (v != null && v != value) onPicked!(v);
+        },
+      );
+}
+
+class CheckRow extends StatelessWidget {
+  const CheckRow(this.check, {super.key, this.onFix});
+  final Check check;
+  final VoidCallback? onFix;
+  @override
+  Widget build(BuildContext context) => ListTile(
+        leading: Icon(check.icon),
+        title: Text(check.title),
+        subtitle: Text(check.detail),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (check.fix != null) ...[
+            FilledButton.tonal(onPressed: onFix, child: Text(check.fix!.label)),
+            const SizedBox(width: 12),
+          ],
+          check.level == 'busy'
+              ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2))
+              : Dot(check.level),
+        ]),
+      );
+}
+
+/// Shown instead of a computer that never answered, and on the pairing screen: tests every address.
+class ConnectionCheck extends StatefulWidget {
+  const ConnectionCheck(this.api, {super.key});
+  final Api api;
+  @override
+  State<ConnectionCheck> createState() => _ConnectionCheckState();
+}
+
+class _ConnectionCheckState extends State<ConnectionCheck> {
+  List<Probe>? found;
+  bool running = false;
+
+  Future<void> _run() async {
+    setState(() => running = true);
+    final r = await Future.wait(widget.api.computer.hosts.map(widget.api.probe));
+    if (mounted) {
+      setState(() {
+        found = r;
+        running = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Section(
+        title: 'Connection to ${widget.api.computer.name}',
+        subtitle: 'Same Wi-Fi at home, or Tailscale on both when you are out',
+        trailing: FilledButton.tonal(onPressed: running ? null : _run, child: Text(running ? 'Checking…' : 'Check')),
+        children: [
+          for (final h in widget.api.computer.hosts)
+            () {
+              final p = found?.where((x) => x.host == h).firstOrNull;
+              return StatusRow(Icons.lan_rounded, h, running || p == null ? 'Port ${widget.api.computer.port}' : p.ok ? 'Answers · ${p.ms} ms' : p.why!,
+                  running ? 'busy' : p == null ? 'off' : p.ok ? 'ok' : 'bad');
+            }(),
+          if (found != null && !running && found!.every((p) => !p.ok))
+            const ListTile(
+              leading: Icon(Icons.lightbulb_outline_rounded),
+              title: Text('What to look at'),
+              subtitle: Text('1. The computer is on, and Claude Lock → Phone → Phone access is on.\n'
+                  '2. The phone is on the same network, or Tailscale runs on both.\n'
+                  '3. A VPN on this phone lets local addresses pass: in Throne, Route → Bypass LAN.'),
+            ),
+        ],
+      );
 }

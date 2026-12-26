@@ -221,15 +221,16 @@ def snapshot_json(s: Snapshot) -> dict:
         "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
         "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
         "frozen": s.frozen, "prompts": s.prompts, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
-        "throne_running": s.throne_running, "default_iface": s.default_iface,
+        "throne_running": s.throne_running, "throne_installed": s.throne_installed, "ks_label": system.KS_LABEL,
+        "default_iface": s.default_iface,
         "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
         "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
         "link_name": s.link_name if s.wifi_lock else "", "busy": s.busy, "at": s.at,
         "watchdog_view": dict(zip(("level", "text"), s.watchdog_view(config.load().interval))),
-        "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error")}
+        "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error", "has_token", "chats")}
         if s.telegram else None,
         "tokens": s.tokens or None,
-        "learn": {**s.learn, "rules": s.learn.get("rules", [])[:20]} if s.learn else None,
+        "learn": {**s.learn, "rules": s.learn.get("rules", [])[:80]} if s.learn else None,
     }
 
 
