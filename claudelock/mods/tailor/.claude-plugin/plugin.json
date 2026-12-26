@@ -1,0 +1,28 @@
+{
+  "name": "tailor",
+  "version": "1.0.0",
+  "description": "Learns how you work from your corrections, stops and stated preferences, and opens every new Claude Code conversation with what it learned",
+  "types": "./types/index.d.ts",
+  "author": { "name": "Alireza Fazlollahi" },
+  "license": "MIT",
+  "userConfig": {
+    "stateDir": {
+      "type": "string",
+      "title": "claude-lock state folder",
+      "description": "Folder where claude-lock keeps learn.json (mode, reset) and reads learn-live.json. Empty: the mod keeps its own state.",
+      "default": ""
+    },
+    "model": {
+      "type": "string",
+      "title": "Model that reads the sessions",
+      "description": "Alias or model id used to turn a session into rules; a small model is enough.",
+      "default": "haiku"
+    },
+    "budget": {
+      "type": "number",
+      "title": "Size of the learned block",
+      "description": "Most characters of learned rules a conversation opens with (about a quarter as many tokens).",
+      "default": 2400
+    }
+  }
+}

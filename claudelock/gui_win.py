@@ -275,8 +275,8 @@ class Window(QMainWindow):
         pv.setContentsMargins(14, 8, 14, 26)
         pv.setSpacing(22)
         for w in (self.build_hero(), self.build_protection(), self.build_profile(), *self.build_sessions(), self.build_live(),
-                  self.build_smart(), self.build_tokens(), *self.build_stability(), self.build_phone(), self.build_telegram(),
-                  self.build_activity()):
+                  self.build_smart(), self.build_tokens(), self.build_learn(), *self.build_stability(), self.build_phone(),
+                  self.build_telegram(), self.build_activity()):
             pv.addWidget(w)
         pv.addStretch()
         holder = QWidget(objectName="page")
@@ -435,6 +435,60 @@ class Window(QMainWindow):
         mode = MODES[i]
         if self.snap and mode != self.intent.get("tmode", self.snap.tokens.get("mode") or "auto"):
             self.act(self.ctl.tokens_mode, mode, intent={"tmode": mode})
+
+    def build_learn(self) -> QWidget:
+        from .learn import MODES
+        g = Group("Learning", "A mod for Claude Code: it learns your corrections and preferences from each session "
+                              "and opens every new conversation with them.")
+        self.sw_learn = g.rows.add(SwitchRow("Learning", "", "learn", self.on_learn))
+        self.c_lmode = Combo()
+        self.c_lmode.addItems([m.capitalize() for m in MODES])
+        self.c_lmode.setAccessibleName("Learning mode")
+        self.c_lmode.activated.connect(self.on_learn_mode)
+        self.row_lmode = g.rows.add(Row("Mode", "", "gauge", self.c_lmode))
+        self.r_learn = g.rows.add(Row("What it learned", "", "info",
+                                      button("Forget everything", self.confirm_learn_reset, "flat-red")))
+        self.g_learn = g
+        return g
+
+    def render_learn(self, s: Snapshot) -> None:
+        from .learn import MODE_HELP, MODES
+        ln = s.learn or {}
+        on = self.intent.get("learn", bool(ln.get("enabled")))
+        self.sw_learn.set(on)
+        self.sw_learn.set_sub("On · new sessions load it, running ones after /reload-plugins" if on else
+                              f"Off · {', '.join(ln['others'])} is on instead" if ln.get("others") else "Off")
+        mode = self.intent.get("lmode", ln.get("mode") or "on")
+        if not self.c_lmode.view().isVisible():
+            self.c_lmode.setCurrentIndex(MODES.index(mode) if mode in MODES else 0)
+        self.row_lmode.set_sub(MODE_HELP.get(mode, ""))
+        bits = [f"{ln.get('in_use', 0)} rules in use" + (f", {ln['waiting']} waiting" if ln.get("waiting") else "")]
+        if ln.get("sessions"):
+            bits.append(f"from {ln['sessions']} sessions")
+        t = ln.get("trend")
+        if t:
+            bits.append(f"corrections per 10 messages {t.get('first')} → {t.get('lately')}")
+        top = [r["text"] for r in (ln.get("rules") or []) if r.get("inUse")][:3]
+        self.r_learn.set_sub(" · ".join(bits) + ("\n" + "\n".join(f"• {x}" for x in top) if top else
+                             "\nNothing yet: corrections, stops and what you ask Claude to remember turn into rules"))
+        self.row_lmode.setVisible(on)
+        self.r_learn.setVisible(on)
+        self.g_learn.rows.lines()
+
+    def on_learn(self, want: bool) -> None:
+        if self.snap:
+            self.act(self.ctl.learn_on if want else self.ctl.learn_off, intent={"learn": want})
+
+    def on_learn_mode(self, i: int) -> None:
+        from .learn import MODES
+        mode = MODES[i]
+        if self.snap and mode != self.intent.get("lmode", self.snap.learn.get("mode") or "on"):
+            self.act(self.ctl.learn_mode, mode, intent={"lmode": mode})
+
+    def confirm_learn_reset(self) -> None:
+        if Ask(self, "Forget everything it learned?", "Every rule goes, including the ones you set. Running sessions "
+               "drop them at their next message. This cannot be undone.", "Forget", "red").exec():
+            self.act(self.ctl.learn_reset)
 
     def build_stability(self) -> list[QWidget]:
         self.g_stab = Group("Stability", "Last 24 hours", card=False)
@@ -602,6 +656,7 @@ class Window(QMainWindow):
         self.render_protection(s)
         self.render_smart()
         self.render_tokens(s)
+        self.render_learn(s)
         self.render_telegram(s)
         if time.time() - self.phone_at > 15:
             self.phone_at = time.time()

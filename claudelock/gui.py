@@ -417,6 +417,7 @@ class Window(Adw.ApplicationWindow):
         page.append(self.build_live())
         page.append(self.build_smart())
         page.append(self.build_tokens())
+        page.append(self.build_learn())
         page.append(self.build_stability())
         page.append(self.build_phone())
         page.append(self.build_telegram())
@@ -607,6 +608,80 @@ class Window(Adw.ApplicationWindow):
         mode = MODES[row.get_selected()]
         if mode != self.intent.get("tmode", self.snap.tokens.get("mode") or "auto"):
             self.act(self.ctl.tokens_mode, mode, intent={"tmode": mode})
+
+    def build_learn(self) -> Gtk.Widget:
+        from .learn import MODES
+        g = Adw.PreferencesGroup(title="Learning", description="A mod for Claude Code: it learns your corrections and "
+                                                               "preferences from each session and opens every new "
+                                                               "conversation with them")
+        self.sw_learn = Adw.SwitchRow(title="Learning")
+        self.sw_learn.add_prefix(Gtk.Image(icon_name="emblem-favorite-symbolic"))
+        self.sw_learn.connect("notify::active", self.on_learn)
+        g.add(self.sw_learn)
+        self.row_lmode = Adw.ComboRow(title="Mode", model=Gtk.StringList.new([m.capitalize() for m in MODES]))
+        self.row_lmode.add_prefix(Gtk.Image(icon_name="speedometer-symbolic"))
+        self.row_lmode.connect("notify::selected", self.on_learn_mode)
+        g.add(self.row_lmode)
+        self.r_learn = Adw.ActionRow(title="What it learned")
+        self.r_learn.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
+        forget = Gtk.Button(label="Forget everything", valign=Gtk.Align.CENTER)
+        forget.add_css_class("flat")
+        forget.add_css_class("error")
+        forget.connect("clicked", lambda _b: self.confirm_learn_reset())
+        self.r_learn.add_suffix(forget)
+        g.add(self.r_learn)
+        return g
+
+    def render_learn(self, s: Snapshot):
+        from .learn import MODE_HELP, MODES
+        ln = s.learn or {}
+        on = self.intent.get("learn", bool(ln.get("enabled")))
+        self.sw_learn.set_active(on)
+        self.sw_learn.set_subtitle(("On · new sessions load it, running ones after /reload-plugins" if on else
+                                    f"Off · {', '.join(ln['others'])} is on instead" if ln.get("others") else "Off"))
+        mode = self.intent.get("lmode", ln.get("mode") or "on")
+        self.row_lmode.set_selected(MODES.index(mode) if mode in MODES else 0)
+        self.row_lmode.set_subtitle(MODE_HELP.get(mode, ""))
+        self.row_lmode.set_visible(on)
+        self.r_learn.set_visible(on)
+        if not on:
+            return
+        bits = [f"{ln.get('in_use', 0)} rules in use" + (f", {ln['waiting']} waiting" if ln.get("waiting") else "")]
+        if ln.get("sessions"):
+            bits.append(f"from {ln['sessions']} sessions")
+        t = ln.get("trend")
+        if t:
+            bits.append(f"corrections per 10 messages {t.get('first')} → {t.get('lately')}")
+        top = [r["text"] for r in (ln.get("rules") or []) if r.get("inUse")][:3]
+        text = " · ".join(bits) + ("\n" + "\n".join(f"• {x}" for x in top) if top else
+                                  "\nNothing yet: corrections, stops and what you ask Claude to remember turn into rules")
+        self.r_learn.set_subtitle(GLib.markup_escape_text(text))
+
+    def on_learn(self, sw, _p):
+        if self.updating or not self.snap:
+            return
+        want = sw.get_active()
+        if want == self.intent.get("learn", bool(self.snap.learn.get("enabled"))):
+            return
+        self.act(self.ctl.learn_on if want else self.ctl.learn_off, intent={"learn": want})
+
+    def on_learn_mode(self, row, _p):
+        from .learn import MODES
+        if self.updating or not self.snap:
+            return
+        mode = MODES[row.get_selected()]
+        if mode != self.intent.get("lmode", self.snap.learn.get("mode") or "on"):
+            self.act(self.ctl.learn_mode, mode, intent={"lmode": mode})
+
+    def confirm_learn_reset(self):
+        dlg = Adw.AlertDialog(heading="Forget everything it learned?",
+                              body="Every rule goes, including the ones you set. Running sessions drop them at their "
+                                   "next message. This cannot be undone.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("forget", "Forget")
+        dlg.set_response_appearance("forget", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "forget" and self.act(self.ctl.learn_reset))
+        dlg.present(self)
 
     def build_stability(self) -> Gtk.Widget:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
@@ -997,6 +1072,7 @@ class Window(Adw.ApplicationWindow):
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
         self.render_tokens(s)
+        self.render_learn(s)
         self.render_telegram(s)
         if time.time() - getattr(self, "phone_at", 0) > 15:
             self.phone_at = time.time()

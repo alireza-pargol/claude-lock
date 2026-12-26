@@ -1,0 +1,8 @@
+{
+  "name": "claude-lock",
+  "owner": { "name": "claude-lock" },
+  "plugins": [
+    { "name": "tokenban", "source": "./tokenban", "description": "Token saver for Claude Code" },
+    { "name": "tailor", "source": "./tailor", "description": "Learns how you work and brings it to every new conversation" }
+  ]
+}

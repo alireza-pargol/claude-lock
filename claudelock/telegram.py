@@ -23,7 +23,7 @@ DEFAULT_ENV = CONFIG_DIR / "telegram.env"
 BOT_STATE = STATE_DIR / "bot.json"          # listener heartbeat: {"at", "ok", "error", "bot"}
 OFFSET = STATE_DIR / "bot-offset"
 SERVICE = "claude-lock-bot.service"
-COMMANDS = [("cl", "Claude Lock: status · sessions · resume · freeze · thaw · kill · exit · tokens")]
+COMMANDS = [("cl", "Claude Lock: status · sessions · resume · freeze · thaw · kill · exit · tokens · learn")]
 
 
 # ---------- credentials ----------

@@ -83,6 +83,13 @@ def show_status(s: Snapshot) -> None:
                      + (f"  [dim]saving ~{tk['saved']}% · {tk['compactions']} compactions[/]" if tk.get("requests") else "")))
     else:
         rows.append(("Token saver", "[bright_black]○ off[/] [dim](claude-lock tokens on)[/]"))
+    ln = s.learn or {}
+    if ln.get("enabled"):
+        t = ln.get("trend")
+        rows.append(("Learning", f"[green]● on[/] {ln['mode']}  [dim]{ln['in_use']} rules in use"
+                     + (f" · corrections {t['first']} → {t['lately']} per 10 messages" if t else "") + "[/]"))
+    else:
+        rows.append(("Learning", "[bright_black]○ off[/] [dim](claude-lock learn on)[/]"))
     if console:
         t = Table.grid(padding=(0, 2))
         t.add_column(style="dim", justify="right")
@@ -192,6 +199,11 @@ def do_update(check: bool) -> int:
     return subprocess.run([str(src / "install.sh")]).returncode
 
 
+def fail(msg: str) -> None:
+    p(f"[red]✗ {msg}[/]")
+    sys.exit(1)
+
+
 def run_action(fn, *args) -> None:
     def progress(msg):
         p(f"[cyan]›[/] {msg}")
@@ -262,6 +274,13 @@ def main(argv=None) -> None:
     tk.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "remove", "mode"])
     tk.add_argument("mode", nargs="?", choices=["auto", "quality", "balanced", "saver", "off"])
     tk.add_argument("--json", action="store_true")
+    ln = sub.add_parser("learn", help="the learning mod for Claude Code: what it learned, on, off, mode, reset",
+                        description="modes: on (learns and uses what it learned), frozen (uses, learns nothing new), off")
+    ln.add_argument("action", nargs="?", default="status",
+                    choices=["status", "on", "off", "remove", "mode", "reset", "forget"])
+    ln.add_argument("arg", nargs="?", help="mode: on, frozen or off · forget: the rule's number in the list")
+    ln.add_argument("--yes", action="store_true", help="reset without asking")
+    ln.add_argument("--json", action="store_true")
     ph = sub.add_parser("phone", help="the phone app: pair a phone (QR code), list or remove devices")
     ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair"])
     ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id")
@@ -463,6 +482,41 @@ def main(argv=None) -> None:
             print(json.dumps(st, indent=2))
         elif a.action == "status":
             p(tokens.summary(st))
+    elif a.cmd == "learn":
+        from . import learn
+        if a.action == "on":
+            if a.arg and a.arg not in learn.MODES:
+                fail(f"Unknown mode {a.arg}: one of {', '.join(learn.MODES)}")
+            run_action(c.learn_on, a.arg)
+        elif a.action in ("off", "remove"):
+            run_action(c.learn_off, a.action == "remove")
+        elif a.action == "mode":
+            if not a.arg:
+                for m in learn.MODES:
+                    p(f"  [bold]{m:7}[/] [dim]{learn.MODE_HELP[m]}[/]")
+                return
+            run_action(lambda progress: c.learn_mode(a.arg, progress))
+        elif a.action == "reset":
+            if not a.yes:
+                if not sys.stdin.isatty():
+                    fail("This forgets everything Claude learned and cannot be undone: add --yes")
+                try:
+                    yes = input("Forget everything Claude learned? This cannot be undone. [y/N] ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    yes = ""
+                if yes not in ("y", "yes"):
+                    p("Nothing was forgotten")
+                    return
+            run_action(lambda progress: c.learn_reset(progress))
+        elif a.action == "forget":
+            if not (a.arg or "").isdigit():
+                fail("Which rule? claude-lock learn lists them: claude-lock learn forget <n>")
+            run_action(lambda progress: c.learn_forget(int(a.arg), progress))
+        st = c.learn_status()
+        if a.json:
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        elif a.action == "status":
+            p(learn.summary(st))
     elif a.cmd == "phone":
         if a.action == "pair":
             d = c.phone_pair(a.arg or "Phone")

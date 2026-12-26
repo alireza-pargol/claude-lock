@@ -11,22 +11,20 @@ the phone app take no plugins, so nothing here reaches them.
 from __future__ import annotations
 
 import json
-import os
-import re
 import shutil
 import sys
 import time
 from pathlib import Path
 
-from . import files, system
+from . import files, modkit
 from .config import STATE_DIR
+from .modkit import MARKET, read_json as _read, write_json as _write
 from .sessions import PROJECTS_DIR
 from .system import OpError
 
 PLUGIN = "tokenban"
-MARKET = "claude-lock"
 ID = f"{PLUGIN}@{MARKET}"
-MOD_DIR = Path(__file__).with_name("tokenban")
+MOD_DIR = modkit.MARKET_DIR / PLUGIN
 TOKENS = STATE_DIR / "tokens.json"
 LIVE = STATE_DIR / "tokens-live.json"
 OWN = STATE_DIR / "tokens-own.json"
@@ -46,88 +44,6 @@ BASELINE_DAYS = 30
 LIVE_STALE = 6 * 3600
 
 
-def _version(p: Path) -> tuple:
-    for part in reversed(p.parts):
-        if re.fullmatch(r"\d+(\.\d+)+", part):
-            return tuple(int(x) for x in part.split("."))
-    return ()
-
-
-def candidates() -> list[str]:
-    """Every claude binary on this machine, the one on PATH first, then the newest of each kind."""
-    home = Path.home()
-    exe = "claude.exe" if system.WINDOWS else "claude"
-    found: list[str] = []
-    if shutil.which("claude"):
-        found.append(shutil.which("claude"))
-    found.append(str(home / ".local/bin" / exe))
-    bundles: list[Path] = []
-    if system.WINDOWS:
-        appdata = Path(os.environ.get("APPDATA", home / "AppData/Roaming"))
-        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local"))
-        roots = [appdata / "Claude/claude-code", *local.glob("Packages/Claude_*/LocalCache/Roaming/Claude/claude-code")]
-    elif sys.platform == "darwin":
-        roots = [home / "Library/Application Support/Claude/claude-code"]
-    else:
-        roots = [home / ".config/Claude/claude-code"]
-    for root in roots:                                  # the desktop app's own copy: <version>/[<hash>/]claude
-        bundles += [*root.glob(f"*/{exe}"), *root.glob(f"*/*/{exe}")]
-    found += [str(p) for p in sorted(bundles, key=_version, reverse=True)]
-    for ext in (".vscode", ".vscode-server", ".cursor", ".windsurf"):
-        bins = home.glob(f"{ext}/extensions/anthropic.claude-code-*/resources/native-binary/{exe}")
-        found += [str(p) for p in sorted(bins, key=_version, reverse=True)]
-    seen, out = set(), []
-    for f in found:
-        key = os.path.normcase(os.path.abspath(f))
-        if key not in seen and Path(f).is_file():
-            seen.add(key)
-            out.append(f)
-    return out
-
-
-_FOUND: dict = {}
-
-
-def find_claude(fresh: bool = False) -> str | None:
-    """The first claude binary that runs mods (`claude plugin test` exists only where they do)."""
-    if not fresh and "exe" in _FOUND:
-        return _FOUND["exe"]
-    exe = None
-    for c in candidates():
-        r = system.run([c, "plugin", "--help"], timeout=30)
-        if r.returncode == 0 and re.search(r"^\s+test\b", r.stdout, re.M):
-            exe = c
-            break
-    _FOUND["exe"] = exe
-    return exe
-
-
-def _claude(*args: str, timeout: float = 120, input: str | None = None) -> str:
-    exe = find_claude()
-    if not exe:
-        raise OpError("No Claude Code with mod support was found: install Claude Code, or update it")
-    r = system.run([exe, *args], timeout=timeout, input=input)
-    if r.returncode != 0:
-        msg = (r.stderr or r.stdout).strip().splitlines()
-        raise OpError(f"claude {' '.join(args[:2])}: {msg[-1] if msg else 'failed'}")
-    return r.stdout
-
-
-def _read(path: Path) -> dict:
-    try:
-        d = json.loads(files.read_text(path))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _write(path: Path, d: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    files.write_text(tmp, json.dumps(d, indent=2, ensure_ascii=False) + "\n")
-    files.replace(tmp, path)
-
-
 def _save_settings(path: Path, d: dict) -> None:
     if path.exists() and not BACKUP.exists():
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -135,14 +51,6 @@ def _save_settings(path: Path, d: dict) -> None:
     tmp = path.with_suffix(".tmp")
     files.write_text(tmp, json.dumps(d, indent=2, ensure_ascii=False) + "\n")
     files.replace(tmp, path)
-
-
-def plugins() -> list[dict]:
-    try:
-        d = json.loads(_claude("plugin", "list", "--json", timeout=60))
-        return d if isinstance(d, list) else []
-    except ValueError:
-        return []
 
 
 def baseline(days: int = BASELINE_DAYS, root: Path | None = None, now: float | None = None) -> int:
@@ -234,31 +142,17 @@ def turn_on(settings_path: str | Path, mode: str | None = None, progress=lambda 
     _write(TOKENS, shared)
 
     progress("Finding Claude Code…")
-    find_claude(fresh=True)
-    listed = {p.get("id"): p for p in plugins()}
+    modkit.find_claude(fresh=True)
+    listed = {p.get("id"): p for p in modkit.plugins()}
     for other, p in listed.items():                     # one copy at a time, or both would compact
         if other.startswith(f"{PLUGIN}@") and other != ID and p.get("enabled"):
             progress(f"Disabling {other}…")
-            _claude("plugin", "disable", other)
+            modkit.claude("plugin", "disable", other)
             own.setdefault("disabled", [])
             if other not in own["disabled"]:
                 own["disabled"].append(other)
             notes.append(f"{other} disabled")
-    config = json.dumps({"stateDir": str(STATE_DIR)})
-    if ID in listed:
-        progress("Enabling the mod…")
-        if not listed[ID].get("enabled"):
-            _claude("plugin", "enable", ID)
-        _claude("plugin", "configure", ID, "--values-stdin", input=config)
-    else:
-        progress("Installing the mod…")
-        try:
-            _claude("plugin", "install", PLUGIN, "--marketplace", str(MOD_DIR), "--scope", "user",
-                    "--config", f"stateDir={STATE_DIR}")
-            own["market"] = True
-        except OpError:
-            # a marketplace of that name added from GitHub already lists it
-            _claude("plugin", "install", ID, "--scope", "user", "--config", f"stateDir={STATE_DIR}")
+    if modkit.install(PLUGIN, listed, progress):
         own["installed"] = True
 
     s = _read(path)
@@ -280,20 +174,13 @@ def turn_off(settings_path: str | Path, remove: bool = False, progress=lambda _m
     own = _read(OWN)
     notes: list[str] = []
     progress("Finding Claude Code…")
-    exe = find_claude(fresh=True)
+    exe = modkit.find_claude(fresh=True)
     if exe:
-        listed = {p.get("id"): p for p in plugins()}
-        if ID in listed and remove:
-            progress("Removing the mod…")
-            _claude("plugin", "uninstall", ID, "--scope", "user")
-        elif ID in listed and listed[ID].get("enabled"):
-            progress("Disabling the mod…")
-            _claude("plugin", "disable", ID)
-        if remove and own.get("market"):                # added by us, from this folder
-            _claude("plugin", "marketplace", "remove", MARKET)
+        listed = {p.get("id"): p for p in modkit.plugins()}
+        modkit.uninstall(PLUGIN, remove, listed, progress)
         for other in own.get("disabled", []):
             if other in listed and not listed[other].get("enabled"):
-                _claude("plugin", "enable", other)
+                modkit.claude("plugin", "enable", other)
                 notes.append(f"{other} enabled again")
     elif (_read(path).get("enabledPlugins") or {}).get(ID):
         raise OpError("Claude Code was not found, so the mod could not be disabled")
@@ -306,7 +193,7 @@ def turn_off(settings_path: str | Path, remove: bool = False, progress=lambda _m
         for f in (OWN, TOKENS, LIVE):
             files.unlink(f)
     else:                                               # still installed: remember whose marketplace it is
-        _write(OWN, {k: own[k] for k in ("installed", "market") if k in own})
+        _write(OWN, {k: own[k] for k in ("installed",) if k in own})
     return f"Token saver {'removed' if remove else 'off'}" + (f" ({'; '.join(notes)})" if notes else "")
 
 
@@ -331,11 +218,16 @@ def summary(st: dict) -> str:
 
 
 def forget(settings_path: str | Path) -> str:
-    """Uninstalling the app: take the mod out of Claude Code if claude-lock put it there (its marketplace
-    is a folder inside this package, which is about to go). Nothing to do if it was never turned on."""
+    """Uninstalling the app: take the mod out of Claude Code if claude-lock installed it (its marketplace
+    is a folder inside this package, which is about to go); one you installed yourself is only disabled.
+    Nothing to do if it was never turned on."""
     if not OWN.exists():
         return ""
-    return turn_off(settings_path, remove=True)
+    if _read(OWN).get("installed"):
+        return turn_off(settings_path, remove=True)
+    msg = turn_off(settings_path)                       # installed by you, from GitHub: left installed, only disabled
+    files.unlink(OWN)
+    return msg
 
 
 if __name__ == "__main__":                              # the uninstallers: python -m claudelock.tokens --forget

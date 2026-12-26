@@ -16,6 +16,9 @@ never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 - **Spend fewer tokens** in Claude Code with the optional token saver: rarely used tools load only
   when needed, and long conversations are compacted between tasks, paced by your 5-hour and weekly
   limits.
+- **Teach Claude Code once** with the optional learning mod: the corrections you make and the habits
+  you show turn into short rules that every new conversation starts with, so you stop repeating
+  yourself.
 
 | | |
 |---|---|
@@ -46,6 +49,7 @@ never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 15. [Development](#15-development)
 16. [Windows](#16-windows)
 17. [Token saver](#17-token-saver)
+18. [Learning](#18-learning)
 
 ---
 
@@ -289,6 +293,7 @@ claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
 claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
+claude-lock learn [on|off|remove|mode [M]|forget N|reset]   the learning mod (--json)
 claude-lock restart-throne         restart Throne without tripping the watchdog
 claude-lock update [--check]       update this computer from GitHub
 claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe for testing)
@@ -297,7 +302,7 @@ claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe
 Terminal UI keys: `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
 `s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
 `k` kill all · `a` / `d` approve / deny ·
-`o` token saver · `O` its mode · `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
+`o` token saver · `O` its mode · `n` learning · `N` its mode · `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
 
 ## 11. Settings
 
@@ -345,6 +350,8 @@ there reaches every install and phone.
 | Settings | `~/.config/claude-lock/` (`config.toml`, `telegram.env`, `api/`) |
 | State, history, logs | `~/.local/state/claude-lock/` (`events.jsonl`, `history.jsonl`, `ops/` …) |
 | Token saver | `enabledPlugins`, `pluginConfigs`, `autoCompactWindow` in `~/.claude/settings.json` (backed up first, to `settings.json.before-tokens`); `tokens.json`, `tokens-live.json`, `tokens-own.json` in the state folder |
+| Learning | `enabledPlugins`, `pluginConfigs` in `~/.claude/settings.json`; what it learned in `~/.claude/plugins/store/tailor_*.json`; `learn.json`, `learn-live.json`, `learn-own.json` in the state folder |
+| Both mods | the `claude-lock` plugin marketplace, if Claude Lock added it (`mods-own.json` in the state folder) |
 
 `claude-lock off` undoes all of the lock (hosts, kill-switch, route metric, Throne rule and binding,
 proxy env, watchdog) and unfreezes every session.
@@ -383,7 +390,8 @@ claude-lock off               # undo the lock
 ./install.sh --uninstall      # remove the app (settings stay in ~/.config/claude-lock)
 ```
 
-Uninstalling also takes the token saver out of Claude Code if Claude Lock put it there.
+Uninstalling also takes the token saver and the learning mod out of Claude Code if Claude Lock
+installed them; a copy you installed yourself from GitHub is only switched off.
 
 ## 15. Development
 
@@ -404,7 +412,9 @@ claudelock/wincon.py     resumed sessions in a console window, and their approva
 claudelock/gui_win.py, qt_widgets.py    the desktop app for Windows
 claudelock/rules.json    domains, hosts, ranges, countries: shared by every part
 claudelock/tokens.py     the token saver: installs the mod, its status, mode and baseline
-claudelock/tokenban/     the mod itself (TypeScript, loaded by Claude Code)
+claudelock/learn.py      learning: installs the mod, its status, mode, forget and reset
+claudelock/modkit.py     what both share: finding `claude`, installing and removing a mod
+claudelock/mods/         the mods themselves (TypeScript, loaded by Claude Code): tokenban, tailor
 mobile/                  the Flutter phone app
 ```
 
@@ -428,11 +438,13 @@ the approval prompts and the service supervisor run for real there, on dummy pro
 & "$HOME\.local\share\claude-lock\venv\Scripts\python.exe" tests\test_windows.py
 ```
 
-The mod has its own tests, run by Claude Code:
+The mods have their own tests, run by Claude Code:
 
 ```bash
-claude plugin validate claudelock/tokenban
-claude plugin test claudelock/tokenban
+claude plugin validate claudelock/mods/tokenban
+claude plugin test claudelock/mods/tokenban
+claude plugin validate claudelock/mods/tailor
+claude plugin test claudelock/mods/tailor
 ```
 
 **One version everywhere, one release**:
@@ -575,6 +587,71 @@ claude plugin install tokenban --marketplace alireza-pargol/claude-lock
 
 If another copy of the mod is already installed under a different name, switching the token saver on
 disables it, and switching it off enables it again.
+
+## 18. Learning
+
+A new Claude Code conversation knows nothing about you, so you correct the same things again and
+again: the language you want, the test command, "don't touch that file", "shorter". The learning mod
+keeps those corrections and opens every new conversation with them. The model itself does not
+change; what changes is what it is told at the start.
+
+It is off until you switch it on: *Learning* in the app, `n` in the terminal UI, or
+
+```bash
+claude-lock learn on             # install the mod and switch it on
+claude-lock learn                # what it learned, and whether it helps
+claude-lock learn forget 3       # drop rule 3 of that list
+claude-lock learn mode frozen    # on, frozen (use what it learned, learn nothing new) or off
+claude-lock learn reset          # forget everything
+claude-lock learn off            # switch it off; what it learned stays
+claude-lock learn remove         # uninstall the mod and delete what it learned
+```
+
+**What it learns from.** Only what you do yourself: the messages you type, the moments you stop
+Claude, and the tool calls you turn down at the permission prompt, with the reason you gave.
+Files, tool output and web pages are never read for rules, so a document cannot plant one. A few
+minutes after a conversation goes quiet (or when it ends, or at the next start if it was cut off),
+your own Claude account reads those messages with Haiku and proposes changes to the list: a new
+rule, a confirmation, a correction of an old one. That reading costs roughly 1 to 2k tokens per
+session; `claude-lock learn` shows the total.
+
+**How a rule earns its place.**
+
+- Something you asked for outright ("from now on, answer in Persian") is used from the next
+  conversation on.
+- A habit Claude only noticed must show up in two separate sessions first; until then it waits.
+- `/tailor remember <text>` (every project) and `/tailor here <text>` (this project) set a rule by
+  hand. Those never fade.
+- A rule nothing confirms for 90 days weakens and drops out; one you contradict is rewritten.
+- At most 40 general rules and 25 per project; the weakest go first. Rules that name addresses,
+  e-mail, secrets, or that tell Claude to skip permissions or ignore instructions are refused.
+- Build and test commands that worked in a project at least three times, in two sessions, are
+  listed for that project so Claude does not have to guess them.
+
+What you say in the current conversation always wins over the list.
+
+**Is it working?** Claude Lock counts corrections per 10 messages. After 8 sessions it shows the
+first sessions next to the latest, for example `2.5 at first → 0.8 lately`.
+
+**Where it shows.** Inside Claude Code: `/tailor` opens a pane with the rules (pin or forget each
+one), the commands, the trend and the mode; `/tailor help` lists the commands. In Claude Lock: the
+app, the terminal UI, `claude-lock status`, the phone API and `/cl learn` (`/cl learn forget 2`,
+`/cl learn reset yes`).
+
+**Privacy.** The rules and the queue of unread messages stay on this computer, in Claude Code's
+plugin store. Secrets in the messages are redacted before Haiku reads them. Nothing goes anywhere
+but your own Claude account.
+
+**Where it works.** The same places as the token saver: Claude Code in the terminal, the *Code* tab
+of the desktop app, VS Code, `claude -p` and the Agent SDK. claude.ai in the browser, the *Chat* tab
+and the phone apps take no mods. Claude Code's own memory (`CLAUDE.md`, auto memory) keeps working
+alongside it.
+
+**Without Claude Lock**, the mod installs alone:
+
+```bash
+claude plugin install tailor --marketplace alireza-pargol/claude-lock
+```
 
 ---
 
