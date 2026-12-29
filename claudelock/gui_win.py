@@ -112,7 +112,7 @@ class ProfileDialog(QDialog):
                 self.groups.append((p.group, g, []))
             tags = [Badge(kinds.get(p.bound, p.bound))] if p.bound else []
             tags += [Badge("in use", "green"), Glyph("check", 14)] if p.id == current else [Glyph("next", 12)]
-            r = Row(p.name, f"{p.proto} · {p.core} · {p.server or '—'}", "", *tags, on_click=lambda p=p: self.picked(p))
+            r = Row(p.name, f"{p.proto} · {p.core} · {p.server or '—'}" + (f" · {p.tested}" if p.tested else ""), "", *tags, on_click=lambda p=p: self.picked(p))
             self.groups[-1][1].rows.add(r)
             self.groups[-1][2].append((r, f"{p.name} {p.group} {p.proto} {p.server} {p.id}".lower()))
         self.empty = label("No profile found", "dim")
@@ -224,6 +224,7 @@ class Window(QMainWindow):
         self.session_ops: dict[str, tuple[int, str]] = {}   # action id → (pid, "Freezing…")
         self.sessions_busy = False
         self.polling = False
+        self.opened = False            # the first status was seen
         self.code_stamp = self.code_seen = _code_stamp()
         self.phone_at = self.stab_at = 0.0
         self.session_key = self.int_key = self.prompt_key = self.fo_key = self.dev_key = self.tg_key = self.ev_key = None
@@ -325,7 +326,7 @@ class Window(QMainWindow):
 
     # ---------- layout ----------
     def build_hero(self) -> QWidget:
-        self.hero = Hero()
+        self.hero = Hero(self.connect_now)
         return self.hero
 
     def build_protection(self) -> QWidget:
@@ -334,6 +335,8 @@ class Window(QMainWindow):
         self.sw_wifi = g.rows.add(SwitchRow("Wi-Fi only", "", "wifi", lambda on: self.on_link(on, "wifi")))
         self.sw_lan = g.rows.add(SwitchRow("LAN only", "", "lan", lambda on: self.on_link(on, "ethernet")))
         self.sw_ks = g.rows.add(SwitchRow(system.KS_LABEL, "", "shield", self.on_ks))
+        self.sw_auto = g.rows.add(SwitchRow("Connect automatically", "Starts Throne when it is not running, while the lock is on",
+                                            "play", lambda on: self.set_opt(auto_connect=on)))
         return g
 
     def build_profile(self) -> QWidget:
@@ -386,7 +389,10 @@ class Window(QMainWindow):
         self.sw_resume = g.rows.add(SwitchRow("Auto-resume", "Reopen sessions that were killed in the middle of a task and "
                                               "tell Claude to continue", "repeat", lambda on: self.set_opt(auto_resume=on)))
         self.r_failover = g.rows.add(Expander("Backup profiles", "Tried in order when the pinned profile stays down", "vpn",
+                                              button("Suggest", lambda: self.act(self.ctl.backups_auto), "flat",
+                                                     "The fastest ones in Throne's last test, same country first"),
                                               icon_button("add", self.add_failover, "Add a backup profile")))
+        self.sw_report = g.rows.add(SwitchRow("Daily report", "", "gauge", lambda on: self.set_opt(daily_report=on)))
         return g
 
     def build_tokens(self) -> QWidget:
@@ -643,6 +649,7 @@ class Window(QMainWindow):
     def show_poll(self, s: Snapshot) -> None:
         self.hero.spark.push(s.proxy.ms if s.proxy and s.proxy.ok else None)
         self.render(s)
+        self.connect_on_open(s)
 
     def _clock(self) -> None:
         if self.snap:
@@ -693,6 +700,7 @@ class Window(QMainWindow):
         if s.sessions:
             chips.append(f"{len(s.sessions)} session{'s' if len(s.sessions) != 1 else ''}")
         self.hero.set(level, title, detail or (f"Claude goes through {s.profile.name}" if s.profile else ""), chips)
+        self.hero.set_connect("Connecting…" if self.intent.get("lock") else s.connect_label, "lock" not in self.intent)
 
     def render_protection(self, s: Snapshot) -> None:
         it = self.intent
@@ -700,7 +708,7 @@ class Window(QMainWindow):
         self.sw_lock.set(lock_on)
         self.sw_lock.sw.setEnabled(s.throne_installed)
         self.sw_lock.set_sub("Throne was not found: install it, or set throne_dir in the config file" if not s.throne_installed
-                             else "⚠ Partly on. Switch off and on again to repair" if s.lock_state == "partial"
+                             else "⚠ Partly on. Repair puts the missing parts back" if s.lock_state == "partial"
                              else self.LOCK_SUB)
         link = it.get("link", s.link_kind if s.wifi_lock else None)
         for row, kind, idle in ((self.sw_wifi, "wifi", "Claude over Wi-Fi, the LAN for downloads and video"),
@@ -732,6 +740,9 @@ class Window(QMainWindow):
         self.row_fmax.setVisible(cfg.on_drop != "kill")
         self.g_smart.rows.lines()
         self.sw_resume.set(cfg.auto_resume)
+        self.sw_auto.set(cfg.auto_connect)
+        self.sw_report.set(cfg.daily_report)
+        self.sw_report.set_sub(f"Uptime, drops and latency every day at {cfg.daily_report_hour}:00, here and in Telegram")
 
     def render_profile(self, s: Snapshot) -> None:
         prof = s.profile
@@ -1158,6 +1169,24 @@ class Window(QMainWindow):
             self.intent.clear()
             if self.snap:
                 self.render(self.snap)
+
+    def connect_now(self) -> None:
+        """The big button: everything between here and a locked, working route."""
+        s = self.snap
+        if not s or "lock" in self.intent:
+            return
+        if s.profile:
+            self.act(self.ctl.lock_on, intent={"lock": True})
+        else:
+            ProfileDialog(self, -1, lambda p: self.act(self.ctl.lock_on, intent={"lock": True}, pid=p.id)).exec()
+
+    def connect_on_open(self, s: Snapshot) -> None:
+        """Once, with the first status: Throne was closed or never started, and the user left the lock on."""
+        if self.opened:
+            return
+        self.opened = True
+        if self.ctl.cfg.auto_connect and s.auto_connect_due and not os.environ.get("CLAUDE_LOCK_SHOT"):
+            self.act(self.ctl.lock_on, intent={"lock": True}, ask=False)
 
     def on_lock(self, want: bool) -> None:
         if self.snap:

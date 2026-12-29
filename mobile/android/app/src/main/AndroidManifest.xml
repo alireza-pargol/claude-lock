@@ -48,5 +48,9 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- "Open my VPN app" on the This phone tab -->
+        <intent>
+            <action android:name="android.net.VpnService"/>
+        </intent>
     </queries>
 </manifest>

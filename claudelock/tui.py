@@ -120,7 +120,7 @@ class ProfilePicker(ModalScreen[int | None]):
             t.append(f"{p.id:>3}  ", style="dim")
             t.append(p.name, style="bold" if p.id == self.current else "")
             t.append(" " * max(2, 30 - cell_len(p.name)))
-            t.append(f"{p.proto} · {p.core} · {p.server or '—'}", style="dim")
+            t.append(f"{p.proto} · {p.core} · {p.server or '—'}" + (f" · {p.tested}" if p.tested else ""), style="dim")
             if p.bound:
                 t.append("  Wi-Fi", style=f"bold {COLORS['busy']}")
             ol.add_option(Option(t, id=str(p.id)))
@@ -349,6 +349,7 @@ class ClaudeLockTUI(App):
     #dlg-buttons Button { margin-left: 2; }
     """
     BINDINGS = [
+        Binding("C", "connect", "Connect"),
         Binding("l", "toggle_lock", "Lock"),
         Binding("w", "toggle_wifi", "Wi-Fi only"),
         Binding("e", "toggle_lan", "LAN only"),
@@ -379,6 +380,7 @@ class ClaudeLockTUI(App):
         self.ctl = Controller()
         self.snap: Snapshot | None = None
         self.pending: dict = {}
+        self.opened = False            # the first status was seen (and Throne started, if it was not running)
         self.intent: dict = {}
         self.lat: list[float] = []
 
@@ -470,6 +472,11 @@ class ClaudeLockTUI(App):
             return
         self.snap = s
         cfg = self.ctl.cfg
+        if not self.opened and s.proxy:          # once, with the first full status
+            self.opened = True
+            if cfg.auto_connect and s.auto_connect_due and not self.pending:
+                self.run_op(self.ctl.lock_on, sudo=False, intent={"lock": True}, kw={"ask": False})
+                return
         level, title, detail = s.health
         hero = self.query_one("#hero")
         hero.set_classes(level)
@@ -477,6 +484,8 @@ class ClaudeLockTUI(App):
         self.query_one("#hero-title", Static).update(
             Text.assemble((f"{ICONS[level]} ", f"bold {COLORS[level]}"), (title.upper(), f"bold {COLORS[level]}")))
         sub = detail or (f"Claude goes through {prof.name}" if prof else "")
+        if s.connect_label:
+            sub += f"  [{s.connect_label}: press C]"
         chips = []
         if s.proxy and s.proxy.ok:
             chips.append(f"{s.proxy.ms:.0f} ms")
@@ -730,14 +739,15 @@ class ClaudeLockTUI(App):
             ok = subprocess.run(["sudo", "-v"]).returncode == 0
         return ok
 
-    def run_op(self, fn, *args, sudo: bool = True, intent: dict | None = None) -> None:
+    def run_op(self, fn, *args, sudo: bool = True, intent: dict | None = None,
+               kw: dict | None = None) -> None:
         """Start the action as a background process; the UI stays live. A newer Throne action
         replaces the running one; c cancels."""
         if sudo and not self._sudo_ready():
             self.notify("sudo was refused", severity="error")
             return self._reset_switches()
         try:
-            oid = self.ctl.start_op(fn.__name__, args, new_session=False)   # keeps the terminal's sudo ticket
+            oid = self.ctl.start_op(fn.__name__, args, kw, new_session=False)   # keeps the terminal's sudo ticket
         except OpError as e:
             self.notify(str(e), severity="error")
             return
@@ -847,6 +857,18 @@ class ClaudeLockTUI(App):
     def _reset_switches(self) -> None:
         if self.snap:
             self.render_snap(self.snap)
+
+    def action_connect(self) -> None:
+        s = self.snap
+        if not s or not s.connect_label:
+            return self.notify("Nothing to do: Claude is locked and live" if s and s.throne_installed else "Throne was not found")
+        if "lock" in self.intent:
+            return
+        if not s.profile:
+            self.push_screen(ProfilePicker(self.ctl, -1), lambda pid: pid is not None and self.run_op(
+                self.ctl.lock_on, intent={"lock": True}, kw={"pid": pid}))
+            return
+        self.run_op(self.ctl.lock_on, intent={"lock": True})
 
     def action_toggle_lock(self, want: bool | None = None) -> None:
         s = self.snap

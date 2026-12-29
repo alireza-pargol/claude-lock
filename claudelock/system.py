@@ -261,6 +261,13 @@ def svc(*args: str) -> subprocess.CompletedProcess:
     return run(["systemctl", "--user", *args], 30)
 
 
+def desktop_env() -> dict[str, str]:
+    """The screen of the logged-in desktop, for a program started from a background service."""
+    keys = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
+    kv = dict(ln.split("=", 1) for ln in svc("show-environment").stdout.splitlines() if "=" in ln)
+    return {k: kv[k] for k in keys if kv.get(k)}
+
+
 def svc_active(name: str) -> bool:
     return svc("is-active", "--quiet", name).returncode == 0
 
@@ -568,6 +575,16 @@ def killswitch_remove() -> None:
 def shlex_quote(s: str) -> str:
     import shlex
     return shlex.quote(s)
+
+
+def killswitch_ready(ranges: list[str]) -> bool:
+    """Loaded now, loaded again at boot, and with exactly these ranges: nothing to ask the password for.
+    Offline the probe proves nothing, so then the answer is no."""
+    try:
+        same = Path(NFT_FILE).read_text() == killswitch_rules(ranges)
+    except OSError:
+        return False
+    return same and os.path.exists(NFT_UNIT) and bool(default_iface()) and killswitch_active(ranges) is True
 
 
 def killswitch_active(ranges: list[str]) -> bool | None:

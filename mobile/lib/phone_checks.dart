@@ -11,6 +11,11 @@ class Exit {
   bool get reached => error == null;
 }
 
+class VpnApp {
+  const VpnApp(this.name, this.package);
+  final String name, package;
+}
+
 enum Leak { safe, leaks, vpnOn, noNetwork }
 
 class PhoneChecks {
@@ -70,6 +75,17 @@ class PhoneChecks {
     final r = await Future.wait([exit('claude.ai'), exit('www.cloudflare.com'), exit('www.gstatic.com')]);
     return r.any((e) => e.reached) ? Leak.leaks : Leak.safe;
   }
+
+  /// Only Android lets one app open another.
+  bool get canOpenVpn => Platform.isAndroid;
+
+  /// The installed apps that provide a VPN.
+  Future<List<VpnApp>> vpnApps() async => [
+        for (final a in await _system.invokeListMethod<Map>('vpnApps') ?? const <Map>[])
+          VpnApp(a['name'].toString(), a['package'].toString()),
+      ];
+
+  Future<void> openApp(String package) => _system.invokeMethod('openApp', package);
 
   Future<void> openVpnSettings() => _system.invokeMethod('openVpnSettings');
 }

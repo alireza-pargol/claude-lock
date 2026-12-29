@@ -40,6 +40,7 @@ class ControlScreen extends StatelessWidget {
         _protection(context),
         _profile(context),
         if (m.complete) _drop(context),
+        if (m.settings['auto_connect'] != null) _automatic(context),
         if (m.s['tokens'] != null) _tokens(context),
         if (m.s['learn'] != null) _learn(context),
         if (m.complete) _telegram(context),
@@ -145,6 +146,21 @@ class ControlScreen extends StatelessWidget {
     ]);
   }
 
+  Widget _automatic(BuildContext context) {
+    final o = m.settings;
+    final report = m.want('daily_report', o['daily_report'] == true);
+    final hour = m.want<Object?>('daily_report_hour', o['daily_report_hour']) as int? ?? 21;
+    return Section(title: 'Automatic', children: [
+      Toggle(Icons.power_settings_new_rounded, 'Connect automatically', 'Starts Throne when it is not running, while the lock is on',
+          m.want('auto_connect', o['auto_connect'] == true), m.busy == null ? (v) => _option(context, 'auto_connect', v) : null),
+      Toggle(Icons.event_note_rounded, 'Daily report', 'Uptime, drops and latency, on the computer and in Telegram', report,
+          m.busy == null ? (v) => _option(context, 'daily_report', v) : null),
+      if (report)
+        Choice<int>(Icons.schedule_rounded, 'Send it at', hour, {for (var h = 0; h < 24; h++) h: '${'$h'.padLeft(2, '0')}:00'},
+            m.busy == null ? (v) => _option(context, 'daily_report_hour', v) : null),
+    ]);
+  }
+
   void _option(BuildContext context, String key, Object value) =>
       run(context, m, 'option', body: {key: value}, label: 'Saving', show: {key: value});
 
@@ -180,6 +196,14 @@ class ControlScreen extends StatelessWidget {
           }),
         ),
       ),
+      if (o['auto_connect'] != null)
+        ListTile(
+          contentPadding: const EdgeInsets.only(left: 56, right: 16),
+          title: const Text('Pick the fastest'),
+          subtitle: const Text('From the last test in Throne, same country first'),
+          trailing: TextButton(
+              onPressed: _do(() => run(context, m, 'backups-auto', label: 'Choosing backup profiles')), child: const Text('Suggest')),
+        ),
       for (final (i, id) in backups.indexed)
         ListTile(
           contentPadding: const EdgeInsets.only(left: 56, right: 16),

@@ -166,6 +166,11 @@ class Api {
         close();
         throw ApiError('The computer at $host has a different certificate than when you paired. '
             'If you reinstalled Claude Lock there, pair again.');
+      } on TimeoutException {
+        close();
+        // it has arrived and may still run there: sending it to the next address would do it twice
+        if (method == 'POST') throw ApiError('${computer.name} is still working on it. The result shows here when it is done.');
+        lastErr = 'timeout';
       } catch (e) {
         lastErr = e; // unreachable at this address: try the next one
         close(); // a broken kept-alive connection must not poison the next try

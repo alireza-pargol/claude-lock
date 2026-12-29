@@ -117,6 +117,7 @@ REAL = SimpleNamespace(call=system.admin.call, svc=system.svc, active=system.svc
                        pids=system.claude_pids, state=sessions._proc_state, check=system.proxy_check, run=system.run)
 system.admin.call = fake_admin
 winadmin.rule_text = lambda name: " ".join(fw.get(name, []))
+system.port_listening = lambda port: running["v"]
 system.killswitch_active = lambda ranges: (winadmin.KS_RULE in fw) or None
 system.claude_pids = lambda: list(fake_pids)
 system.proc_signal = lambda pid, what: calls.append(("signal", pid, what))
@@ -221,10 +222,15 @@ work.mkdir()
 def actions():
     print("lock on and off")
     ok(winthrone.proxy_url(db) == "http://127.0.0.1:2085", "a first config takes Throne's own port")
-    ok(refused(lambda: c.lock_on(log), "Choose a Throne profile"), "no profile chosen yet: refused, nothing changed")
+    with opened() as x:
+        x.execute("update settings set value='-1' where key='remember_id'")
+    ok(refused(lambda: c.lock_on(log), "Choose a Throne profile"), "no profile chosen, and Throne remembers none: refused")
     ok(hosts.read_bytes() == ORIGINAL and not rule(), "really nothing changed")
-    c.set_profile(7, log)
+    with opened() as x:
+        x.execute("update settings set value='7' where key='remember_id'")
+    ok(c.snapshot().connect_label == "Connect" and not c.snapshot().auto_connect_due, "Throne's own profile is offered, nothing starts by itself")
     c.lock_on(log)
+    ok(c.cfg.profile_id == 7, "one press adopts the profile Throne ran last")
     r = rule()
     ok(len(r) == 1 and r[0][:3] == (3, 2, 7), "the rule sits in the active route profile, before the first direct rule")
     ok(r[0][3] == 0 and not r[0][4], "it is enabled and matches every network, whatever the copied rule was")
@@ -242,6 +248,16 @@ def actions():
     n = len([x for x in calls if x[0].startswith(("hosts_", "ks_"))])
     c.lock_on(log)
     ok(len([x for x in calls if x[0].startswith(("hosts_", "ks_"))]) == n, "lock on twice: no second permission needed")
+
+    print("Throne closed while the lock is on")
+    running["v"] = False
+    system.proxy_check = lambda *a, **k: system.ProxyCheck(running["v"], 100.0 if running["v"] else None, error="" if running["v"] else "refused")
+    snap = c.snapshot()
+    ok(snap.health[1] == "Not connected" and snap.connect_label == "Connect" and snap.auto_connect_due, "the window says so, and connects when it opens")
+    c.lock_on(log)
+    ok(running["v"] and c.snapshot().health[0] == "ok", "connect starts Throne")
+    ok(q("select value from settings where key='remember_enable'") == [("true",)], "and Throne connects by itself at its next start")
+    system.proxy_check = lambda *a, **k: system.ProxyCheck(True, 100.0, 404)
 
     print("link lock: Wi-Fi, LAN, and the rest on the other one")
     c.link_on("ethernet", log)
@@ -915,6 +931,11 @@ def desktop_app():
             app.sendEvent(row, QMouseEvent(t, QPointF(20, 20), row.mapToGlobal(QPointF(20, 20)), Qt.MouseButton.LeftButton,
                                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
     ok(not ops, "showing a state starts no action")
+    ok(w.hero.go.isVisibleTo(w) and w.hero.go.text() == "Connect", "not locked: the big button shows")
+    w.hero.go.click()
+    ok(pressed("lock_on"), "Connect")
+    w.intent.clear()
+    w.render(demo)
     w.sw_lock.sw.click()
     ok(w.sw_lock.sw.isChecked() and pressed("lock_on"), "Claude lock")
     demo.rule = demo.hosts = demo.env = demo.watchdog_active = True
@@ -928,6 +949,19 @@ def desktop_app():
     ok(pressed("link_on", "ethernet"), "LAN only")
     w.sw_ks.sw.click()
     ok(pressed("killswitch_on"), "kill-switch")
+    ok(not w.hero.go.isVisibleTo(w), "locked and live: no button")
+    w.opened, demo.throne_running, demo.port_open, demo.proxy = False, False, False, system.ProxyCheck(False, error="refused")
+    w.connect_on_open(demo)
+    ok(pressed("lock_on", ask=False), "Throne closed: connects by itself, once, without asking for rights")
+    w.connect_on_open(demo)
+    ok(not ops, "not a second time")
+    demo.throne_running, demo.port_open, demo.proxy = True, True, system.ProxyCheck(True, 120.0, 404)
+    w.intent.clear()
+    w.render(demo)
+    w.sw_auto.sw.click()
+    ok(pressed("set_option", auto_connect=False), "Connect automatically")
+    find(w, "Suggest").click()
+    ok(pressed("backups_auto"), "Suggest backup profiles")
     w.sw_tok.sw.click()
     ok(pressed("tokens_on"), "token saver")
     w.c_tmode.activated.emit(3)

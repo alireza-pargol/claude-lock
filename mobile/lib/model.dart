@@ -117,6 +117,17 @@ class ComputerModel extends ChangeNotifier {
   bool get windows => s['platform'] == 'windows';
   Map get settings => (s['settings'] as Map?) ?? const {};
   Map get health => (s['health'] as Map?) ?? const {'level': 'off', 'title': '…', 'detail': ''};
+  /// What the big button says; '' when there is nothing to do. Older computers do not send it.
+  String get connectLabel {
+    if (s['connect'] is String) return s['connect'] as String;
+    if (st == null || s['throne_installed'] == false) return '';
+    if (s['lock'] == 'off') return profile == null ? 'Choose a profile' : 'Connect';
+    if (s['throne_running'] != true || (proxy != null && proxy!['ok'] != true)) return 'Connect';
+    return s['lock'] == 'partial' ? 'Repair' : '';
+  }
+
+  /// The computer's lock action also starts Throne (1.4.0 and later).
+  bool get connects => s['connect'] is String;
   Map? get profile => s['profile'] as Map?;
   Map? get proxy => s['proxy'] as Map?;
   Map? get exit => s['exit'] as Map?;
@@ -164,11 +175,17 @@ class ComputerModel extends ChangeNotifier {
           s['throne_running'] == true ? 'ok' : 'bad',
           fix: s['throne_running'] == true || s['throne_installed'] == false
               ? null
-              : const Fix('Start', 'restart-throne', {})),
+              : connects && locked
+                  ? const Fix('Start', 'lock', {'on': true})
+                  : const Fix('Start', 'restart-throne', {})),
       Check(Icons.swap_vert_rounded, 'Proxy',
           p == null ? 'Checking…' : p['ok'] == true ? 'Live · ${(p['ms'] as num?)?.round() ?? '—'} ms' : 'Down · ${p['error']}',
           p == null ? 'busy' : p['ok'] == true ? 'ok' : 'bad',
-          fix: p != null && p['ok'] != true ? const Fix('Restart', 'restart-throne', {}) : null),
+          fix: p == null || p['ok'] == true
+              ? null
+              : connects && locked
+                  ? const Fix('Connect', 'lock', {'on': true})
+                  : const Fix('Restart', 'restart-throne', {})),
       Check(Icons.place_rounded, 'Exit country',
           (ex?['ip'] ?? '') == ''
               ? 'Not checked yet'

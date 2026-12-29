@@ -86,6 +86,7 @@ void main() {
 
   testWidgets('overview: what is broken comes with its repair', (t) async {
     final s = status()
+      ..remove('connect') // an older computer: its lock action does not start Throne
       ..['lock'] = 'partial'
       ..['hosts'] = false
       ..['killswitch'] = false
@@ -104,6 +105,59 @@ void main() {
     await t.tap(find.text('Cancel'));
     await t.pumpAndSettle();
     expect([for (final d in api.done) '${d.$1} ${d.$2}'], ['lock {on: true}', 'killswitch {on: true}']);
+  });
+
+  testWidgets('overview: one button connects, whatever is missing', (t) async {
+    final s = status()
+      ..['connect'] = 'Connect'
+      ..['throne_running'] = false
+      ..['proxy'] = {'ok': false, 'ms': null, 'error': 'proxy refused'}
+      ..['health'] = {'level': 'bad', 'title': 'Not connected', 'detail': 'Throne is not running. Connect starts it.'};
+    final (m, api) = await open(s);
+    await show(t, live(m, (m) => Overview(m, onSessions: () {})));
+    await shoot(t, 'overview-connect');
+    await t.tap(find.widgetWithText(HeroButton, 'Connect'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Start')); // nothing runs, so nothing to ask about
+    await t.pumpAndSettle();
+    expect([for (final d in api.done) '${d.$1} ${d.$2}'], ['lock {on: true}', 'lock {on: true}']);
+  });
+
+  testWidgets('overview: the first start picks a profile, then connects', (t) async {
+    final s = status()
+      ..['connect'] = 'Choose a profile'
+      ..['lock'] = 'off'
+      ..['profile'] = null;
+    final (m, api) = await open(s);
+    await show(t, live(m, (m) => Overview(m, onSessions: () {})));
+    await t.tap(find.widgetWithText(HeroButton, 'Choose a profile'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Oslo'));
+    await t.pumpAndSettle();
+    expect([for (final d in api.done) '${d.$1} ${d.$2}'], ['profile {id: 4}', 'lock {on: true}']);
+  });
+
+  testWidgets('overview: the button also works with an older computer, and hides when all is well', (t) async {
+    final (m, _) = await open(status()..remove('connect'));
+    expect(m.connectLabel, '');
+    m.st!['lock'] = 'off';
+    expect(m.connectLabel, 'Connect');
+  });
+
+  testWidgets('this phone: VPN off, one button opens the VPN app', (t) async {
+    FakeChecks.opened.clear();
+    await show(t, const PhoneTab(checks: FakeChecks(vpn: false, apps: [VpnApp('v2rayNG', 'a.b'), VpnApp('Hiddify', 'c.d')])), height: 1500);
+    await shoot(t, 'phone-vpn-off');
+    await t.tap(find.text('Open my VPN app'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Hiddify'));
+    await t.pumpAndSettle();
+    await show(t, const PhoneTab(key: ValueKey(2), checks: FakeChecks(vpn: false)), height: 1500);
+    await t.tap(find.text('Open my VPN app'));
+    await t.pumpAndSettle();
+    expect(FakeChecks.opened, ['c.d', 'settings']);
+    await show(t, const PhoneTab(key: ValueKey(3), checks: FakeChecks()), height: 1500);
+    expect(find.text('Open my VPN app'), findsNothing);
   });
 
   testWidgets('sessions: one or all, never by accident', (t) async {
@@ -148,6 +202,10 @@ void main() {
     await flip('Wi-Fi only', 'Lock to Wi-Fi');
     await flip('Kernel kill-switch', 'Turn off');
     await flip('Auto-resume');
+    await flip('Connect automatically');
+    await choose('Send it at', '07:00');
+    await t.tap(find.text('Suggest'));
+    await t.pumpAndSettle();
     await choose('Action', 'Kill, then reopen');
     await choose('Kill after frozen for', '30 min');
     await t.tap(find.byTooltip('Add a backup profile'));
@@ -172,6 +230,9 @@ void main() {
       'link {kind: wifi}',
       'killswitch {on: false}',
       'option {auto_resume: false}',
+      'option {auto_connect: false}',
+      'option {daily_report_hour: 7}',
+      'backups-auto {}',
       'option {on_drop: kill}',
       'option {freeze_max: 1800}',
       'option {failover_profiles: [3, 4]}',

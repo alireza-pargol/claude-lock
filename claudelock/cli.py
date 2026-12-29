@@ -236,7 +236,12 @@ def main(argv=None) -> None:
     st = sub.add_parser("status", help="show what is active and whether it is live")
     st.add_argument("--json", action="store_true")
     st.add_argument("-w", "--watch", action="store_true", help="refresh every 3 s")
-    sub.add_parser("on", help="turn the lock on")
+    sub.add_parser("on", aliases=["connect"], help="connect: start Throne if needed and turn the lock on")
+    au = sub.add_parser("auto", help="connect by itself: when the app opens, and when Throne is not running")
+    au.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    rp = sub.add_parser("report", help="the last 24 hours in one line; on/off sends it every day")
+    rp.add_argument("action", nargs="?", default="show", choices=["show", "on", "off", "send"])
+    rp.add_argument("--hour", type=int, choices=range(24), metavar="0-23", help="when to send it, local time")
     sub.add_parser("off", help="turn the lock off and restore the old setup")
     w = sub.add_parser("wifi", help="lock Claude's traffic to the Wi-Fi card (the rest moves to the LAN)")
     w.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
@@ -255,7 +260,7 @@ def main(argv=None) -> None:
     hi = sub.add_parser("history", help="uptime and latency per hour and per profile")
     hi.add_argument("-H", "--hours", type=int, default=24)
     fo = sub.add_parser("failover", help="backup profiles to try when the pinned one stays down")
-    fo.add_argument("profiles", nargs="*", help="profile ids or names, in order; 'off' clears the list")
+    fo.add_argument("profiles", nargs="*", help="profile ids or names, in order; 'auto' picks the fastest, 'off' clears the list")
     fo.add_argument("--after", type=int, help="seconds down before switching")
     tg = sub.add_parser("telegram", help="your own Telegram bot: alerts, and /cl commands",
                         description="setup: --token from @BotFather, --chat your chat id (or 'detect' after sending "
@@ -354,8 +359,18 @@ def main(argv=None) -> None:
                 pass
         else:
             show_status(c.snapshot())
-    elif a.cmd == "on":
+    elif a.cmd in ("on", "connect"):
         run_action(c.lock_on)
+    elif a.cmd == "auto":
+        if a.action != "status":
+            c.set_option(auto_connect=a.action == "on")
+        p(f"Connect automatically: [bold]{'on' if c.cfg.auto_connect else 'off'}[/]")
+    elif a.cmd == "report":
+        if a.action in ("on", "off") or a.hour is not None:
+            c.set_option(daily_report=c.cfg.daily_report if a.action in ("show", "send") else a.action == "on",
+                         daily_report_hour=c.cfg.daily_report_hour if a.hour is None else a.hour)
+        p(c.send_report() if a.action == "send" else c.report_text())
+        p(f"[dim]Daily report: {f'every day at {c.cfg.daily_report_hour}:00' if c.cfg.daily_report else 'off'}[/]")
     elif a.cmd == "off":
         run_action(c.lock_off)
     elif a.cmd in ("wifi", "lan"):
@@ -408,11 +423,13 @@ def main(argv=None) -> None:
     elif a.cmd == "history":
         show_history(c, a.hours)
     elif a.cmd == "failover":
-        if a.profiles:
+        if a.profiles == ["auto"]:
+            run_action(c.backups_auto)
+        elif a.profiles:
             c.cfg.failover_profiles = [] if a.profiles == ["off"] else [pick_profile(c, x) for x in a.profiles]
         if a.after:
             c.cfg.failover_after = a.after
-        if a.profiles or a.after:
+        if a.profiles and a.profiles != ["auto"] or a.after:
             c.set_option(failover_profiles=c.cfg.failover_profiles, failover_after=c.cfg.failover_after)
         names = {x.id: x.name for x in c.throne.profiles()}
         lst = c.cfg.failover_profiles
@@ -558,7 +575,7 @@ def main(argv=None) -> None:
             cur = c.pinned_id()
             for x in c.throne.profiles():
                 mark = "[green]●[/]" if x.id == cur else " "
-                p(f" {mark} [bold]{x.id:>3}[/]  {x.name}  [dim]{x.group} · {x.proto} · {x.core} · {x.server}[/]")
+                p(f" {mark} [bold]{x.id:>3}[/]  {x.name}  [dim]{x.group} · {x.proto} · {x.core} · {x.server}{' · ' + x.tested if x.tested else ''}[/]")
     elif a.cmd == "sync":
         run_action(c.sync)
     elif a.cmd == "kill":

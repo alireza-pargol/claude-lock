@@ -27,9 +27,9 @@ class Config:
     # Throne
     throne_dir: str = "" if WINDOWS else "/opt/Throne"          # Windows: "" finds it by itself
     throne_db: str = "" if WINDOWS else str(HOME / ".config/Throne/config/throne.db")
-    route_profile_id: int = 0 if WINDOWS else 2                 # 2: "Bypass Iran" · 0: the one Throne is using
+    route_profile_id: int = 0                 # 0: the route profile Throne is using
     rule_name: str = "Claude lock (pinned)"
-    profile_id: int = 0 if WINDOWS else 22    # fallback when the rule is absent (0: not chosen yet)
+    profile_id: int = 0                       # fallback when the rule is absent (0: not chosen yet)
     proxy: str = "http://127.0.0.1:2080"      # Throne mixed inbound
 
     # Claude
@@ -39,6 +39,12 @@ class Config:
                      "192.168.0.0/16")
     domains_suffix: list = field(default_factory=lambda: list(RULES["domains_suffix"]))
     hosts_names: list = field(default_factory=lambda: list(RULES["hosts_names"]))
+
+    # start Throne and connect by itself: when the app opens and when Throne is not running, while the lock is on
+    auto_connect: bool = True
+    # one summary a day (notification, and Telegram when alerts are on), at this hour of local time
+    daily_report: bool = False
+    daily_report_hour: int = 21
 
     # watchdog
     service: str = "claude-lock.service"

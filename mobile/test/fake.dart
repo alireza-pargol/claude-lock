@@ -20,7 +20,7 @@ Map<String, dynamic> status() => jsonDecode(jsonEncode({
       'prompts': [{'id': 'p1', 'label': 'api server', 'question': 'Run: npm run migrate?'}],
       'interrupted': [{'id': 's9', 'label': 'Write the docs', 'why': 'frozen too long', 'killed': _now - 900}],
       'orphans': [],
-      'throne_running': true, 'throne_installed': true, 'default_iface': 'enp1s0',
+      'connect': '', 'port_open': true, 'throne_running': true, 'throne_installed': true, 'default_iface': 'enp1s0',
       'links': [
         {'iface': 'enp1s0', 'kind': 'ethernet', 'connected': true, 'ip': '192.168.1.5', 'name': 'home', 'signal': null},
         {'iface': 'wlp2s0', 'kind': 'wifi', 'connected': true, 'ip': '192.168.1.6', 'name': 'home-5G', 'signal': 84},
@@ -43,7 +43,8 @@ Map<String, dynamic> status() => jsonDecode(jsonEncode({
           {'id': 'r2', 'text': 'Run the tests before saying done', 'scope': 'shop', 'inUse': false},
         ]},
       'busy': null, 'addresses': ['192.168.1.5'], 'device': 'dev1', 'version': '1.3.0', 'platform': 'linux',
-      'settings': {'on_drop': 'freeze', 'freeze_max': 600, 'auto_resume': true, 'failover_profiles': [3], 'failover_after': 60, 'kill_switch': true},
+      'settings': {'on_drop': 'freeze', 'freeze_max': 600, 'auto_resume': true, 'failover_profiles': [3], 'failover_after': 60, 'kill_switch': true,
+        'auto_connect': true, 'daily_report': true, 'daily_report_hour': 21},
     })) as Map<String, dynamic>;
 
 class FakeApi extends Api {
@@ -84,7 +85,17 @@ class FakeApi extends Api {
 }
 
 class FakeChecks extends PhoneChecks {
-  const FakeChecks({this.vpn = true, this.result = Leak.safe, this.country = 'DE'});
+  static final List<String> opened = [];
+  const FakeChecks({this.apps = const [], this.vpn = true, this.result = Leak.safe, this.country = 'DE'});
+  final List<VpnApp> apps;
+  @override
+  bool get canOpenVpn => true;
+  @override
+  Future<List<VpnApp>> vpnApps() async => apps;
+  @override
+  Future<void> openApp(String package) async => opened.add(package);
+  @override
+  Future<void> openVpnSettings() async => opened.add('settings');
   final bool vpn;
   final Leak result;
   final String country;

@@ -48,6 +48,8 @@ CSS = """
 .hero.busy { background-image: linear-gradient(135deg, #1a5fb4, #3584e4); }
 .hero .title-1 { font-weight: 800; }
 .hero .sub { opacity: 0.92; }
+.hero .connect { background: white; color: #1a5fb4; font-weight: 800; font-size: 1.12em; padding: 10px 26px; }
+.hero .connect:hover { background: #eef4fc; }
 .hero .chip {
   background: alpha(white, 0.18);
   border-radius: 99px;
@@ -314,7 +316,7 @@ class ProfileDialog(Adw.Dialog):
         self.rows = []
         for p in ctl.throne.profiles():
             row = Adw.ActionRow(title=GLib.markup_escape_text(p.name), activatable=True,
-                                subtitle=GLib.markup_escape_text(f"{p.proto} · {p.core} · {p.server or '—'}"))
+                                subtitle=GLib.markup_escape_text(f"{p.proto} · {p.core} · {p.server or '—'}" + (f" · {p.tested}" if p.tested else "")))
             row.profile = p
             if p.bound:
                 b = Gtk.Label(label="Wi-Fi", valign=Gtk.Align.CENTER)
@@ -373,6 +375,7 @@ class Window(Adw.ApplicationWindow):
         self.session_ops: dict[str, tuple[int, str]] = {}   # action id → (pid, "Freezing…")
         self.sessions_busy = False
         self.intent: dict = {}         # what the user asked for while it runs (shown at once)
+        self.opened = False            # the first status was seen
         self.watching = False
         self.last_poll = 0.0
 
@@ -459,6 +462,11 @@ class Window(Adw.ApplicationWindow):
         self.hero_spin = Gtk.Spinner(valign=Gtk.Align.START)
         top.append(self.hero_spin)
         self.hero.append(top)
+        self.b_connect = Gtk.Button(label="Connect", visible=False, hexpand=True)
+        self.b_connect.add_css_class("pill")
+        self.b_connect.add_css_class("connect")
+        self.b_connect.connect("clicked", lambda *_: self.connect_now())
+        self.hero.append(self.b_connect)
         self.chips = Gtk.Box(spacing=6)
         self.hero.append(self.chips)
         self.spark = Sparkline()
@@ -484,6 +492,11 @@ class Window(Adw.ApplicationWindow):
         self.sw_ks.add_prefix(Gtk.Image(icon_name="security-medium-symbolic"))
         self.sw_ks.connect("notify::active", self.on_ks)
         g.add(self.sw_ks)
+        self.sw_auto = Adw.SwitchRow(title="Connect automatically",
+                                     subtitle="Starts Throne when it is not running, while the lock is on")
+        self.sw_auto.add_prefix(Gtk.Image(icon_name="media-playback-start-symbolic"))
+        self.sw_auto.connect("notify::active", lambda sw, _p: self.set_opt(auto_connect=sw.get_active()))
+        g.add(self.sw_auto)
         return g
 
     def build_sessions(self) -> Gtk.Widget:
@@ -542,6 +555,11 @@ class Window(Adw.ApplicationWindow):
         self.r_failover = Adw.ExpanderRow(title="Backup profiles",
                                           subtitle="Tried in order when the pinned profile stays down")
         self.r_failover.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
+        best = Gtk.Button(label="Suggest", valign=Gtk.Align.CENTER,
+                          tooltip_text="The fastest ones in Throne's last test, same country first")
+        best.add_css_class("flat")
+        best.connect("clicked", lambda *_: self.act(self.ctl.backups_auto))
+        self.r_failover.add_suffix(best)
         add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Add a backup profile")
         add.add_css_class("flat")
         add.connect("clicked", lambda *_: self.add_failover())
@@ -549,6 +567,10 @@ class Window(Adw.ApplicationWindow):
         self.fo_rows: list = []
         self.fo_key = None
         g.add(self.r_failover)
+        self.sw_report = Adw.SwitchRow(title="Daily report")
+        self.sw_report.add_prefix(Gtk.Image(icon_name="x-office-calendar-symbolic"))
+        self.sw_report.connect("notify::active", lambda sw, _p: self.set_opt(daily_report=sw.get_active()))
+        g.add(self.sw_report)
         return g
 
     def build_tokens(self) -> Gtk.Widget:
@@ -980,7 +1002,12 @@ class Window(Adw.ApplicationWindow):
         except Exception as e:      # keep the UI alive whatever happens
             GLib.idle_add(self.toast, f"Status failed: {e}")
             return
-        GLib.idle_add(self.render, s)
+        GLib.idle_add(self.show_poll, s)
+
+    def show_poll(self, s: Snapshot):
+        self.render(s)
+        self.connect_on_open(s)
+        return False
 
     def _clock(self):
         if self.snap:
@@ -1013,6 +1040,10 @@ class Window(Adw.ApplicationWindow):
         self.hero_spin.set_spinning(level == "busy")
         self.hero_spin.set_visible(level == "busy")
 
+        self.b_connect.set_visible(bool(s.connect_label))
+        self.b_connect.set_sensitive("lock" not in self.intent)
+        self.b_connect.set_label("Connecting…" if self.intent.get("lock") else s.connect_label)
+
         while (c := self.chips.get_first_child()) is not None:
             self.chips.remove(c)
         chips = []
@@ -1039,7 +1070,7 @@ class Window(Adw.ApplicationWindow):
         self.sw_lock.set_sensitive(s.throne_installed)
         link = it.get("link", s.link_kind if s.wifi_lock else None)
         if s.lock_state == "partial":
-            self.sw_lock.set_subtitle("⚠ Partly on. Switch off and on again to repair")
+            self.sw_lock.set_subtitle("⚠ Partly on. Repair puts the missing parts back")
         else:
             self.sw_lock.set_subtitle("Pin Claude to one Throne profile, block direct access, pause sessions when it drops")
         for sw, kind, idle in ((self.sw_wifi, "wifi", "Claude over Wi-Fi, the LAN for downloads and video"),
@@ -1071,6 +1102,9 @@ class Window(Adw.ApplicationWindow):
         self.row_fmax.set_value(max(1, cfg.freeze_max // 60))
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
+        self.sw_auto.set_active(cfg.auto_connect)
+        self.sw_report.set_active(cfg.daily_report)
+        self.sw_report.set_subtitle(f"Uptime, drops and latency every day at {cfg.daily_report_hour}:00, here and in Telegram")
         self.render_tokens(s)
         self.render_learn(s)
         self.render_telegram(s)
@@ -1558,6 +1592,24 @@ class Window(Adw.ApplicationWindow):
             self.intent.clear()
             if self.snap:
                 self.render(self.snap)
+
+    def connect_now(self):
+        """The big button: everything between here and a locked, working route."""
+        s = self.snap
+        if not s or "lock" in self.intent:
+            return
+        if s.profile:
+            self.act(self.ctl.lock_on, intent={"lock": True})
+        else:
+            ProfileDialog(self.ctl, -1, lambda p: self.act(self.ctl.lock_on, intent={"lock": True}, pid=p.id)).present(self)
+
+    def connect_on_open(self, s: Snapshot):
+        """Once, with the first status: Throne was closed or never started, and the user left the lock on."""
+        if self.opened:
+            return
+        self.opened = True
+        if self.ctl.cfg.auto_connect and s.auto_connect_due and not os.environ.get("CLAUDE_LOCK_SHOT"):
+            self.act(self.ctl.lock_on, intent={"lock": True}, ask=False)
 
     def on_lock(self, sw, _p):
         if self.updating or not self.snap:

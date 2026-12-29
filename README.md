@@ -73,15 +73,25 @@ anything on by itself.
 
 ## 2. First run
 
-1. **Pick the profile** Claude should use: *Profile → Change* in the app, or
+1. **Press Connect**, the big button at the top (`C` in the terminal app, `claude-lock on` on the
+   command line). It takes the profile Throne ran last; to use another one, *Profile → Change*, or
    `claude-lock profile` (list) and `claude-lock profile 28` (by id or part of the name).
-2. **Turn the lock on**: the *Claude lock* switch, or `claude-lock on`. It asks for your sudo
-   password once (for `/etc/hosts` and the kill-switch). It:
+2. It asks for your sudo password once (for `/etc/hosts` and the kill-switch). It:
+   - starts Throne if it is not running, and lets Throne reconnect by itself from then on;
    - adds the route rule *Claude lock (pinned)* in Throne, so Claude's domains go to that profile;
    - points Claude Code at Throne's proxy (`env` in `~/.claude/settings.json`);
    - blocks direct access to Claude in `/etc/hosts`, and loads the kernel kill-switch;
    - starts the watchdog (`systemctl --user status claude-lock`).
 3. Check that the big status says **Locked & live**, and *Exit* shows the country you expect.
+
+The button is there whenever something is missing, and gone when Claude is locked and live. If the
+pinned profile does not answer, Connect tries your backup profiles; if nothing works, it says why (no
+network, Wi-Fi not connected, profile down).
+
+**Connect automatically** (on by default, `claude-lock auto on|off`): while the lock is on, Claude
+Lock starts Throne when you open the app, and the watchdog starts it when it was closed, crashed or
+did not start after a login. A lock you turned off stays off. To close Throne and keep it closed, turn
+the lock or this switch off.
 
 Every change to Throne's database stops Throne, changes it and starts it again; a backup comes
 first (`~/.local/state/claude-lock/throne.db.before-*`, newest 15 kept), and the watchdog holds
@@ -197,6 +207,13 @@ counts as a dropped route (sessions are frozen) until it changes.
 `claude-lock failover 22 28`): tried in order when the pinned profile stays down while your link
 is fine, after `failover_after` seconds (`claude-lock failover --after 60`).
 
+*Suggest* (or `claude-lock failover auto`) fills the list from Throne's own last test: the fastest
+profiles on other servers, same country first, none that tested in a blocked country.
+
+**Daily report** (*When the route drops → Daily report*, or `claude-lock report on --hour 21`): uptime,
+drops, latency and exit country once a day, as a notification and in Telegram. `claude-lock report`
+shows it now.
+
 **Direct traffic**: if any connection reaches Anthropic without the proxy, the status turns
 yellow and says so.
 
@@ -240,6 +257,8 @@ hotspot works too); outside, install [Tailscale](https://tailscale.com) on both.
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
 
 ### This phone
+
+VPN off? **Open my VPN app** at the top brings it up (Android), and the check runs again when you come back.
 
 The *This phone* tab checks where **Claude and Claude Duet on the phone** come out (IP, country)
 and turns red in a blocked country. Phones do not let one app control another, so the lock itself
@@ -286,7 +305,9 @@ Your own bot — it stays yours for anything else you build on it.
 claude-lock                        the desktop app (the terminal UI over SSH / without a display)
 claude-lock tui                    the terminal UI
 claude-lock status [--json] [-w]   what is on and whether it is live (-w: refresh every 3 s)
-claude-lock on | off               turn the whole lock on / undo all of it
+claude-lock on | off               connect: start Throne and turn the lock on / undo all of it
+claude-lock auto [on|off]          connect by itself when Throne is not running
+claude-lock report [on|off|send]   the last 24 hours, or every day (--hour 0-23)
 claude-lock profile [ID|name]      list Throne profiles, or switch Claude to one
 claude-lock sync                   adopt the profile picked in Throne's own window
 claude-lock wifi on | off          Claude over Wi-Fi only (the rest on the LAN)
@@ -298,7 +319,7 @@ claude-lock freeze | thaw          pause every Claude session now / let them car
 claude-lock kill [PID]             kill all Claude sessions (or one); they stay resumable
 claude-lock resume [ID|all]        reopen an interrupted session and tell Claude to continue
 claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
-claude-lock failover [ID…|off]     backup profiles (--after SECONDS)
+claude-lock failover [ID…|auto|off]  backup profiles (--after SECONDS)
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
@@ -310,7 +331,7 @@ claude-lock update [--check]       update this computer from GitHub
 claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe for testing)
 ```
 
-Terminal UI keys: `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
+Terminal UI keys: `C` connect · `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
 `s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
 `k` kill all · `a` / `d` approve / deny ·
 `o` token saver · `O` its mode · `n` learning · `N` its mode · `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
@@ -323,7 +344,7 @@ defaults; most of them can be changed in the app.
 | Key | Default | |
 |---|---|---|
 | `throne_db`, `throne_dir` | `~/.config/Throne/config/throne.db`, `/opt/Throne` | where Throne lives |
-| `route_profile_id` | `2` | Throne route profile that gets the Claude rule |
+| `route_profile_id` | `0` | Throne route profile that gets the Claude rule (0: the one Throne is using) |
 | `profile_id` | | the pinned profile (kept in sync with the rule) |
 | `proxy` | `http://127.0.0.1:2080` | Throne's mixed inbound |
 | `interval`, `fails_to_kill` | `4`, `2` | seconds between checks, failures before acting |
@@ -339,6 +360,8 @@ defaults; most of them can be changed in the app.
 | `failover_profiles`, `failover_after` | `[]`, `60` | backup profiles |
 | `exit_check_every` | `300` | seconds between exit checks |
 | `freeze_on_bad_exit` | `true` | treat a blocked exit country like a drop |
+| `auto_connect` | `true` | start Throne when it is not running, while the lock is on |
+| `daily_report`, `daily_report_hour` | `false`, `21` | one summary a day, at this hour |
 | `kill_switch` | `true` | load the nftables kill-switch with the lock |
 | `api_enabled`, `api_port` | `false`, `8743` | phone access |
 | `telegram`, `telegram_listen`, `telegram_forward`, `telegram_proxy` | | the bot |
@@ -369,7 +392,7 @@ proxy env, watchdog) and unfreezes every session.
 
 ## 13. Troubleshooting
 
-- **Status says "Partly locked"**: switch the lock off and on again.
+- **"Not connected" or "Partly locked"**: press *Connect* / *Repair*; if it fails, it says what is wrong.
 - **"Kill-switch missing"** (e.g. after a reboot before the unit ran): switch it on again.
 - **Claude is frozen and the route is fine**: *Unfreeze all*, `claude-lock thaw`. The watchdog
   thaws by itself after 3 good checks.

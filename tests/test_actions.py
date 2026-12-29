@@ -43,6 +43,8 @@ sessions.time = __import__("types").SimpleNamespace(time=__import__("time").time
 system.killswitch_apply = lambda ranges, interactive=True: calls.append(("nft", "apply")) or True
 system.killswitch_remove = lambda: calls.append(("nft", "remove"))
 system.killswitch_active = lambda ranges: None
+system.killswitch_ready = lambda ranges: False
+system.default_iface = (lambda real: lambda: real() or "eth9")(system.default_iface)      # also on a machine without a network
 nm = {"metric": ("-1", "-1")}
 system.nm_connection = lambda iface: f"conn-{iface}"
 system.nm_metrics = lambda conn: nm["metric"]
@@ -76,7 +78,7 @@ throne.Throne.start = lambda self: (calls.append(("throne", "start")), running.u
 core.Controller._install_service = lambda self: calls.append(("install-service",))
 core.BOT_SERVICE_FILE = TMP / "claude-lock-bot.service"
 
-cfg = config.Config(throne_db=str(db), claude_settings=str(settings))
+cfg = config.Config(throne_db=str(db), claude_settings=str(settings), route_profile_id=2)
 c = core.Controller(cfg)
 
 
@@ -231,6 +233,146 @@ s = c.snapshot()
 core.OP_STATE.write_text(json.dumps({"op": "x", "msg": "busy", "pid": os.getpid(), "started": __import__("time").time()}))
 ok(c.snapshot().health[0] != "busy", "a running action no longer hides the real status")
 core.OP_STATE.unlink()
+c.lock_off(log)
+
+print("connect: the first start, and Throne that is not running")
+real_clock, real_check, real_port = core.time, system.proxy_check, system.port_listening
+ticks = {"t": __import__("time").time()}
+core.time = __import__("types").SimpleNamespace(time=lambda: ticks["t"], sleep=lambda s: ticks.update(t=ticks["t"] + s))
+good = {"ids": None}                               # the profiles that answer (None: all)
+
+
+def by_profile(*a, **k):
+    ticks["t"] += 0.1
+    up = running["v"] and (good["ids"] is None or (rule() or [None])[0] in good["ids"])
+    return system.ProxyCheck(up, 100.0 if up else None, error="" if up else "proxy refused")
+
+
+def remembered():
+    with sqlite3.connect(db) as x:
+        return dict(x.execute("select key, value from settings where key in ('remember_enable', 'remember_id')"))
+
+
+def remember(on, pid):
+    with sqlite3.connect(db) as x:
+        x.executemany("insert or replace into settings (key, value) values (?, ?)", [("remember_enable", on), ("remember_id", str(pid))])
+
+
+def restarts():
+    return sum(1 for x in calls if x == ("throne", "start"))
+
+
+def message(fn):
+    try:
+        return fn()
+    except core.OpError as e:
+        return f"refused: {e}"
+
+
+system.proxy_check, system.port_listening = by_profile, lambda port: running["v"]
+c.cfg.failover_profiles, c.cfg.profile_id = [], 0
+remember("false", box.id)
+s = c.snapshot()
+ok(s.profile.id == box.id and s.connect_label == "Connect" and not s.auto_connect_due,
+   "never locked: Throne's own profile is offered, one button connects, nothing starts by itself")
+running["v"] = False
+c.lock_on(log)
+ok(rule()[0] == box.id and c.cfg.profile_id == box.id and running["v"], "one press: profile adopted, Throne started, rule added")
+ok(remembered()["remember_enable"] == "true", "and Throne connects by itself at its next start")
+s = c.snapshot()
+ok(s.connect_label == "" and not s.auto_connect_due and s.health[0] == "ok", "connected: no button, nothing to start")
+n = restarts()
+c.lock_on(log)
+ok(restarts() == n, "connecting twice does not restart Throne")
+
+running["v"] = False                               # the bug: the rule is there, only Throne is closed
+s = c.snapshot()
+ok(s.health[1] == "Not connected" and s.connect_label == "Connect" and s.auto_connect_due, "Throne closed: says so, and connects when the app opens")
+c.lock_on(log, ask=False)
+os.environ.pop("CLAUDE_LOCK_NOPROMPT")
+ok(running["v"] and restarts() == n + 1 and c.snapshot().health[0] == "ok", "connect starts it: no detour over Wi-Fi only")
+running["v"] = False
+c.throne.autoconnect(box.id)
+remember("true", -1919)
+c.start_throne(log)
+ok(remembered()["remember_id"] == str(box.id) and running["v"], "a Throne that remembers no profile gets the pinned one")
+
+good["ids"] = {xray.id}
+c.cfg.failover_profiles = [999999, xray.id]
+s = c.snapshot()
+ok(s.connect_label == "Connect" and not s.auto_connect_due, "a running Throne that does not answer is not restarted by itself")
+ok("Locked to" in c.lock_on(log) and rule()[0] == xray.id == c.cfg.profile_id, "the pinned profile is dead: the backup that answers takes over")
+good["ids"] = set()
+c.cfg.failover_profiles = [box.id]
+m = message(lambda: c.lock_on(log))
+ok(m.startswith("refused") and "did not answer either" in m and rule()[0] == xray.id == c.cfg.profile_id,
+   "nothing answers: says so, and the pinned profile stays")
+real_iface, system.default_iface = system.default_iface, lambda: None
+n = restarts()
+ok("no network connection" in message(lambda: c.lock_on(log)) and restarts() == n, "offline: says so, and leaves Throne alone")
+system.default_iface = real_iface
+good["ids"] = None
+
+core.OP_STATE.write_text(json.dumps({"op": "x", "msg": "m", "pid": os.getpid(), "started": ticks["t"], "keep": True}))
+ok(c.cancel_op() is False, "an action of the watchdog itself is never cancelled: that would stop the watchdog")
+core.OP_STATE.unlink()
+
+print("backup profiles from Throne's own tests")
+with sqlite3.connect(db) as x:
+    x.execute("update profiles set latency=0, test_country=''")
+ok("no good test results" in message(c.backups_auto), "nothing tested: says what to do")
+ids = [p.id for p in {p.server: p for p in c.throne.profiles() if p.server and p.id != xray.id and p.server != xray.server}.values()][:4]
+if len(ids) == 4:
+    with sqlite3.connect(db) as x:
+        x.executemany("update profiles set latency=?, test_country=? where id=?",
+                      [(90, "RU", ids[0]), (300, "FI", ids[1]), (500, "DE", ids[2]), (-1, "DE", ids[3])])
+    core.EXIT_STATE.write_text(json.dumps({"country": "DE"}))
+    c.cfg.blocked_countries = ["RU"]
+    ok(c.suggest_backups() == [ids[2], ids[1]], "same country first, then the fastest; no blocked country, no failed test")
+    ok(c.throne.profile(ids[2]).tested == "500 ms · DE", "the profile list shows the test")
+
+print("daily report")
+sent_reports = []
+real_alert, core.alert = core.alert, lambda cfg, kind, title, body, urgent=True: sent_reports.append((kind, body))
+core.HISTORY.write_text(json.dumps({"t": ticks["t"] - 60, "ok": 14, "fail": 1, "ms": 210}) + "\n")
+c.cfg.daily_report_hour = 21
+day = __import__("datetime").datetime(2026, 12, 29, 20, 59).timestamp()
+for t in (day, day + 120, day + 180, day + 3600 * 3 + 120, day + 86400 + 120):
+    c._daily_report(t)
+ok(len(sent_reports) == 2 and sent_reports[0][0] == "report" and "93.33% up" in sent_reports[0][1], f"once a day, after its hour: {sent_reports[0][1]}")
+core.alert = real_alert
+core.HISTORY.unlink()
+
+print("watchdog: Throne closed while the lock is on")
+c.cfg.auto_connect, c.cfg.kill_switch = True, False
+running["v"] = False
+rounds = {"n": 0}
+
+
+def until_back(*a, **k):
+    rounds["n"] += 1
+    if rounds["n"] > 12:
+        raise KeyboardInterrupt
+    return by_profile()
+
+
+system.proxy_check = until_back
+real_exit, system.exit_check = system.exit_check, lambda *a: system.Exit(True, "1.2.3.4", "DE", "FRA")
+n = restarts()
+try:
+    c.watch()
+except KeyboardInterrupt:
+    pass
+ok(running["v"] and restarts() == n + 1, "starts it once, and the route comes back")
+running["v"], rounds["n"], c.cfg.auto_connect = False, 0, False
+try:
+    c.watch()
+except KeyboardInterrupt:
+    pass
+ok(not running["v"], "not when connecting by itself is off")
+running["v"], c.is_watchdog, c.cfg.kill_switch = True, False, True
+core.time, system.proxy_check, system.port_listening, system.exit_check = real_clock, real_check, real_port, real_exit
+c.cfg.failover_profiles = []
 c.lock_off(log)
 
 print("transcripts: is a session in the middle of a task?")

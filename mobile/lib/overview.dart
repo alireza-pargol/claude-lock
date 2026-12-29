@@ -13,7 +13,7 @@ class Overview extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 32),
         children: [
-          _hero(),
+          _hero(context),
           const SizedBox(height: 14),
           _quick(context),
           ...prompts(context, m),
@@ -24,10 +24,15 @@ class Overview extends StatelessWidget {
         ],
       );
 
-  Widget _hero() {
+  Widget _hero(BuildContext context) {
     final h = m.health, p = m.proxy, n = m.sessions.length;
     final detail = h['detail'].toString();
+    final label = m.connectLabel;
     return StatusHero(
+      action: label.isEmpty
+          ? null
+          : HeroButton(label, label == 'Repair' ? Icons.build_rounded : Icons.power_settings_new_rounded,
+              m.busy == null ? () => connect(context, m) : null),
       level: m.busy != null ? 'busy' : h['level'].toString(),
       title: m.busy ?? h['title'].toString(),
       detail: detail.isNotEmpty ? detail : m.profile != null ? 'Claude goes through ${m.profile!['name']}' : '',
@@ -42,14 +47,7 @@ class Overview extends StatelessWidget {
 
   Widget _quick(BuildContext context) {
     final idle = m.busy == null;
-    final locked = m.s['lock'] != 'off';
     return Wrap(spacing: 8, runSpacing: 8, children: [
-      if (!locked)
-        FilledButton.icon(
-          onPressed: idle ? () => run(context, m, 'lock', body: {'on': true}, label: 'Turning the lock on') : null,
-          icon: const Icon(Icons.lock_rounded),
-          label: const Text('Lock Claude'),
-        ),
       if (m.anyFrozen)
         FilledButton.icon(
           onPressed: idle ? () => run(context, m, 'thaw', body: {'all': true}, label: 'Unfreezing') : null,
@@ -206,6 +204,7 @@ class Overview extends StatelessWidget {
     'prompt': Icons.help_outline_rounded,
     'tokens': Icons.savings_outlined,
     'learn': Icons.school_outlined,
+    'report': Icons.event_note_rounded,
   };
 
   Widget _event(BuildContext context, Map e) => ListTile(
@@ -214,6 +213,16 @@ class Overview extends StatelessWidget {
         title: Text(e['msg'].toString()),
         trailing: Text(ago(e['t'] as num?), style: TextStyle(color: Theme.of(context).hintColor)),
       );
+}
+
+/// The big button: the computer starts Throne, adds what is missing and checks the route.
+Future<void> connect(BuildContext context, ComputerModel m) async {
+  if (m.profile == null) {
+    final p = await chooseProfile(context, m, 'Claude goes through');
+    if (p == null || !context.mounted) return;
+    if (await run(context, m, 'profile', body: {'id': p['id']}, label: 'Choosing the profile', quiet: true) == null) return;
+  }
+  if (context.mounted) await run(context, m, 'lock', body: {'on': true}, label: 'Connecting', show: {'lock': true});
 }
 
 Future<void> freezeAll(BuildContext context, ComputerModel m) async {
@@ -263,7 +272,7 @@ Future<Map?> chooseProfile(BuildContext context, ComputerModel m, String title, 
           for (final p in l)
             ListTile(
               title: Text(p['name'].toString()),
-              subtitle: Text([p['group'], p['proto'], p['server']].where((x) => '${x ?? ''}' != '').join(' · ')),
+              subtitle: Text([p['group'], p['proto'], p['server'], p['tested']].where((x) => '${x ?? ''}' != '').join(' · ')),
               trailing: p['current'] == true ? const Pill('in use') : null,
               onTap: p['current'] == true ? null : () => Navigator.pop(c, p),
             ),

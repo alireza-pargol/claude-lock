@@ -582,7 +582,7 @@ class Ring(QWidget):
 
 
 class Hero(QFrame):
-    def __init__(self):
+    def __init__(self, on_connect):
         super().__init__()
         self.level = "off"
         v = QVBoxLayout(self)
@@ -603,6 +603,14 @@ class Hero(QFrame):
         t.addStretch()
         top.addLayout(t, 1)
         v.addLayout(top)
+        self.go = button("Connect", on_connect)
+        self.go.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.go.setStyleSheet("QPushButton { background: white; color: #1a5fb4; border: 2px solid transparent; border-radius: 18px;"
+                              "padding: 9px 24px; font-size: 11pt; font-weight: 800; }"
+                              "QPushButton:hover { background: #eef4fc; } QPushButton:focus { border-color: #1a5fb4; }"
+                              "QPushButton:disabled { background: rgba(255,255,255,170); }")
+        self.go.hide()
+        v.addWidget(self.go)
         self.chips = QHBoxLayout()
         self.chips.setSpacing(6)
         self.chips.setContentsMargins(6, 0, 0, 0)
@@ -611,6 +619,12 @@ class Hero(QFrame):
         self.spark = Sparkline()
         v.addWidget(self.spark)
         self.texts: list[str] = []
+
+    def set_connect(self, text: str, ready: bool) -> None:
+        if text:
+            self.go.setText(text)
+        self.go.setVisible(bool(text))
+        self.go.setEnabled(ready)
 
     def set(self, level: str, title: str, sub: str, chips: list[str]) -> None:
         self.level = level

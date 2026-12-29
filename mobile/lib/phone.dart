@@ -16,7 +16,7 @@ class PhoneTab extends StatefulWidget {
   State<PhoneTab> createState() => _PhoneTabState();
 }
 
-class _PhoneTabState extends State<PhoneTab> {
+class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
   Map<String, dynamic> rules = const {};
   Exit? main;
   Map<String, Exit> routes = {};
@@ -30,12 +30,46 @@ class _PhoneTabState extends State<PhoneTab> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Store.bundledRules().then((r) {
       if (!mounted) return;
       setState(() => rules = r);
       _all();
     });
   }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Back from the VPN app: look again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) _all();
+  }
+
+  /// Phones do not let one app switch another on, but this one can bring it up.
+  Future<void> _openVpn() => _step('open', () async {
+        final apps = await widget.checks.vpnApps();
+        if (apps.isEmpty) return widget.checks.openVpnSettings();
+        if (!mounted) return;
+        final app = apps.length == 1
+            ? apps.single
+            : await showModalBottomSheet<VpnApp>(
+                context: context,
+                showDragHandle: true,
+                builder: (c) => SafeArea(
+                  child: ListView(shrinkWrap: true, children: [
+                    const ListTile(title: Text('Which VPN app?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+                    for (final a in apps)
+                      ListTile(leading: const Icon(Icons.vpn_key_rounded), title: Text(a.name), onTap: () => Navigator.pop(c, a)),
+                  ]),
+                ),
+              );
+        if (app != null) await widget.checks.openApp(app.package);
+      });
 
   Future<void> _step(String name, Future<void> Function() f) async {
     if (running.contains(name)) return;
@@ -96,6 +130,9 @@ class _PhoneTabState extends State<PhoneTab> {
       onRefresh: _all,
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
         StatusHero(
+          action: vpn == false && widget.checks.canOpenVpn
+              ? HeroButton('Open my VPN app', Icons.power_settings_new_rounded, running.contains('open') ? null : _openVpn)
+              : null,
           level: level,
           title: busy || e == null
               ? 'Checking…'

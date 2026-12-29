@@ -40,9 +40,10 @@ String tok(num? n) {
 }
 
 class StatusHero extends StatelessWidget {
-  const StatusHero({super.key, required this.level, required this.title, required this.detail, this.chips = const []});
+  const StatusHero({super.key, required this.level, required this.title, required this.detail, this.chips = const [], this.action});
   final String level, title, detail;
   final List<String> chips;
+  final Widget? action; // the one thing to do now, as a big button
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +80,7 @@ class StatusHero extends StatelessWidget {
             ]),
           ),
         ]),
+        if (action != null) ...[const SizedBox(height: 16), action!],
         if (chips.isNotEmpty) ...[
           const SizedBox(height: 14),
           Wrap(spacing: 6, runSpacing: 6, children: [
@@ -95,6 +97,31 @@ class StatusHero extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// The big white button inside a StatusHero.
+class HeroButton extends StatelessWidget {
+  const HeroButton(this.label, this.icon, this.onPressed, {super.key});
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: const Color(0xFF1A5FB4),
+            disabledBackgroundColor: Colors.white.withValues(alpha: .6),
+            disabledForegroundColor: const Color(0xFF1A5FB4),
+            minimumSize: const Size(0, 52),
+            textStyle: Theme.of(context).textTheme.titleMedium!.copyWith(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          onPressed: onPressed,
+          icon: Icon(icon),
+          label: Text(label),
+        ),
+      );
 }
 
 class Section extends StatelessWidget {

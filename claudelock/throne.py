@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -23,10 +24,18 @@ class Profile:
     server: str
     port: int | None
     bound: str = ""          # interface our Wi-Fi lock bound it to
+    latency: int = 0         # Throne's own last test in ms (0: never tested, -1: it failed)
+    country: str = ""        # where that test came out
 
     @property
     def core(self) -> str:
         return "Xray" if self.type.startswith("xray") else "sing-box"
+
+    @property
+    def tested(self) -> str:
+        """Throne's last test in words, or ""."""
+        return (f"{self.latency} ms" + (f" · {self.country}" if self.country else "") if self.latency > 0
+                else "last test failed" if self.latency < 0 else "")
 
     @property
     def proto(self) -> str:
@@ -73,18 +82,49 @@ class Throne:
             return []
         with self._ro() as c:
             groups = dict(c.execute("select id, name from groups"))
+            have = {r[1] for r in c.execute("pragma table_info(profiles)")}       # older Thrones test less
+            lat, land = ("latency" if "latency" in have else "0"), ("test_country" if "test_country" in have else "''")
             res = []
-            for i, t, n, g, j in c.execute("select id, type, name, gid, outbound_json from profiles order by gid, id"):
+            for i, t, n, g, j, ms, cc in c.execute(f"select id, type, name, gid, outbound_json, {lat}, {land} "
+                                                   "from profiles order by gid, id"):
                 try:
                     o = json.loads(j)
                 except ValueError:
                     o = {}
                 srv, port = _server(o)
-                res.append(Profile(i, n, t, groups.get(g, ""), srv, port, _bound(t, o)))
+                res.append(Profile(i, n, t, groups.get(g, ""), srv, port, _bound(t, o), ms or 0, cc or ""))
         return res
 
     def profile(self, pid: int) -> Profile | None:
         return next((p for p in self.profiles() if p.id == pid), None)
+
+    def suggested(self) -> Profile | None:
+        """Nothing chosen yet: the profile Throne itself ran last, or the only one there is."""
+        ps = self.profiles()
+        try:
+            with self._ro() as c:
+                r = c.execute("select value from settings where key='remember_id'").fetchone()
+            hit = next((p for p in ps if r and str(p.id) == r[0]), None)
+        except sqlite3.Error:
+            hit = None
+        return hit or (ps[0] if len(ps) == 1 else None)
+
+    def autoconnect(self, pid: int) -> None:
+        """Throne starts without any profile running unless it remembers one, and then nothing listens on
+        the proxy port. Make it remember: the profile it ran last, or pid. Only while Throne is stopped."""
+        try:
+            with self._rw() as c:
+                s = dict(c.execute("select key, value from settings where key in ('remember_enable', 'remember_id')"))
+                want = {}
+                if s.get("remember_enable") != "true":
+                    want["remember_enable"] = "true"
+                if not c.execute("select 1 from profiles where cast(id as text)=?", (s.get("remember_id", ""),)).fetchone():
+                    want["remember_id"] = str(pid)
+                for k, v in want.items():
+                    c.execute("insert into settings (key, value) values (?, ?) "
+                              "on conflict(key) do update set value=excluded.value", (k, v))
+        except sqlite3.OperationalError:          # a Throne without this table: it starts the way it always did
+            pass
 
     def route_id(self, c: sqlite3.Connection) -> int:
         """The route profile the Claude rule lives in: the configured one, or (0) the one Throne uses now,
@@ -248,10 +288,16 @@ class Throne:
         if not exe.exists():
             raise OpError(f"Throne not found at {exe}")
         env = dict(os.environ)
+        if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):       # from a service: the desktop's own values
+            env.update(system.desktop_env())
         env.setdefault("DISPLAY", ":1")
         env.setdefault("XAUTHORITY", f"/run/user/{os.getuid()}/gdm/Xauthority")
         env.pop("CLAUDE_LOCK_GUI", None)
-        subprocess.Popen([str(exe), "-appdata"], cwd=self.cfg.throne_dir, env=env, start_new_session=True,
+        cmd = [str(exe), "-appdata"]
+        if env.get("INVOCATION_ID") and shutil.which("systemd-run"):
+            # started by one of our services: out of its cgroup, or restarting the service would stop Throne
+            cmd = ["systemd-run", "--user", "--scope", "--collect", "-q", *cmd]
+        subprocess.Popen(cmd, cwd=self.cfg.throne_dir, env=env, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(160):
             if system.port_listening(self.cfg.proxy_port):

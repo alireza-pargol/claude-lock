@@ -10,6 +10,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -22,6 +23,7 @@ from .throne import Profile, Throne
 WIFI_STATE = STATE_DIR / "wifi-iface"          # legacy (Wi-Fi only); migrated to LINK_STATE
 LINK_STATE = STATE_DIR / "link-lock.json"      # {"iface": ..., "kind": "wifi"|"ethernet"}: link lock on
 REROUTE = STATE_DIR / "reroute.json"           # route metrics we changed, to restore them
+REPORT_STATE = STATE_DIR / "report.json"       # the day the daily report was last sent
 EXIT_STATE = STATE_DIR / "exit.json"           # last exit check (IP / country Claude comes out of)
 HISTORY = STATE_DIR / "history.jsonl"          # one line per minute of watchdog checks
 KIND_NAME = {"wifi": "Wi-Fi", "ethernet": "LAN"}
@@ -34,7 +36,8 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
        "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
-       "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget"}
+       "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
+       "backups_auto", "send_report"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -78,7 +81,8 @@ def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) ->
     system.notify(title, body, urgent)
     if cfg.telegram:
         icon = {"down": "🔴", "kill": "☠️", "freeze": "🧊", "up": "🟢", "resume": "▶️", "failover": "🔀",
-                "exit": "🌍", "leak": "🚨", "link": "📶", "prompt": "❓"}.get(kind, "ℹ️")
+                "exit": "🌍", "leak": "🚨", "link": "📶", "prompt": "❓",
+                "report": "📊"}.get(kind, "ℹ️")
         telegram.send_detached(cfg, f"{icon} Claude Lock · {title}\n{body}".strip())
 
 
@@ -102,6 +106,7 @@ class Snapshot:
     at: float = field(default_factory=time.time)
     throne_installed: bool = False
     throne_running: bool = False
+    port_open: bool = True                  # Throne's proxy port answers (a profile is started in it)
     route_profile: str = ""
     profile: Profile | None = None
     rule: bool = False
@@ -155,6 +160,26 @@ class Snapshot:
         return "on" if all(parts) else "off" if not any(parts) else "partial"
 
     @property
+    def connect_label(self) -> str:
+        """What the big button says; "" when there is nothing to do."""
+        if not self.throne_installed:
+            return ""
+        if self.lock_state == "off":
+            return "Connect" if self.profile else "Choose a profile"
+        if not self.throne_running or self.proxy and not self.proxy.ok:
+            return "Connect"
+        return "Repair" if self.lock_state == "partial" else ""
+
+    @property
+    def auto_connect_due(self) -> bool:
+        """The user wants the lock on, and connecting is safe without asking: nothing works right now, so no
+        connection can be cut, and no administrator rights are needed. A lock that was turned off stays off,
+        and one slow answer from a running proxy is no reason to restart Throne."""
+        return (self.throne_installed and self.rule and self.hosts and not self.busy
+                and not (self.proxy and self.proxy.ok and self.lock_state == "on")
+                and (not self.throne_running or not self.port_open or self.lock_state == "partial"))
+
+    @property
     def link_name(self) -> str:
         return KIND_NAME.get(self.link_kind, "Wi-Fi")
 
@@ -181,13 +206,18 @@ class Snapshot:
         if not self.throne_installed:
             return "off", "Throne not found", "Install Throne or set throne_db in the config"
         if self.lock_state == "off":
-            if self.proxy and self.proxy.ok:
-                return "off", "Unlocked", "Claude uses any route. Turn the lock on to pin it."
-            return "off", "Unlocked", "Claude is not pinned to a profile"
+            return "off", "Not connected", (f"Connect, and Claude only goes through {self.profile.name}" if self.profile else
+                                            "Choose the Throne profile Claude should use")
         if self.lock_state == "partial":
             missing = [n for n, v in (("route rule", self.rule), ("hosts block", self.hosts),
                                       ("proxy env", self.env), ("watchdog", self.watchdog_active)) if not v]
-            return "warn", "Partly locked", "Missing: " + ", ".join(missing) + ". Turn the lock off and on again."
+            return "warn", "Partly locked", "Missing: " + ", ".join(missing) + ". Repair puts it back."
+        fz = len(self.frozen.get("pids", []))
+        paused = f" {fz} session(s) frozen; they carry on when it is back." if fz else ""
+        if not self.throne_running:
+            return "bad", "Not connected", "Throne is not running. Connect starts it." + paused
+        if not self.port_open:
+            return "bad", "Not connected", "Throne runs, but no profile is started in it. Connect starts it." + paused
         if self.wifi_lock:
             w = self.wifi
             if not w or not w.connected:
@@ -199,9 +229,7 @@ class Snapshot:
         if not self.proxy:
             return "busy", "Checking…", ""
         if not self.proxy.ok:
-            fz = len(self.frozen.get("pids", []))
-            return "bad", "Proxy down", f"{self.proxy.error}. " + (
-                f"{fz} session(s) frozen; they carry on when it is back." if fz else "Claude is blocked until it is back.")
+            return "bad", "Proxy down", f"{self.proxy.error}." + (paused or " Claude is blocked until it is back.")
         if self.killswitch is False and self.ks_wanted:
             return "warn", "Kill-switch missing", f"The {system.KS_LABEL.lower()} is not loaded. Turn it on again to repair it."
         if self.direct:
@@ -221,7 +249,7 @@ def snapshot_json(s: Snapshot) -> dict:
         "link_lock": s.wifi_lock and {"iface": s.wifi_lock, "kind": s.link_kind}, "wifi_lock": s.wifi_lock,
         "wifi_bound_ok": s.wifi_bound_ok, "killswitch": s.killswitch, "direct": s.direct, "exit": s.exit,
         "frozen": s.frozen, "prompts": s.prompts, "interrupted": s.interrupted, "orphans": [o.to_dict() for o in s.orphans],
-        "throne_running": s.throne_running, "throne_installed": s.throne_installed, "ks_label": system.KS_LABEL,
+        "connect": s.connect_label, "port_open": s.port_open, "throne_running": s.throne_running, "throne_installed": s.throne_installed, "ks_label": system.KS_LABEL,
         "default_iface": s.default_iface,
         "links": [l.__dict__ for l in s.links], "claude_conns": s.claude_conns,
         "sessions": [x.to_dict() for x in s.sessions], "proxy": s.proxy and s.proxy.__dict__,
@@ -254,6 +282,7 @@ class Controller:
         self.cfg = cfg or config.load()
         self.throne = Throne(self.cfg)
         self.wait_lock = False
+        self.is_watchdog = False           # its own actions are waited for: a cancel would stop the watchdog
         STATE_DIR.mkdir(parents=True, exist_ok=True)
 
     # ---------- reading ----------
@@ -299,7 +328,7 @@ class Controller:
         if th.installed:
             rid = th.rule_profile_id()
             s.rule = rid is not None
-            s.profile = th.profile(rid or cfg.profile_id)
+            s.profile = th.profile(rid or cfg.profile_id) or (th.suggested() if rid is None else None)
             try:
                 s.route_profile = th.route_profile_name()
             except Exception:
@@ -336,6 +365,7 @@ class Controller:
             s.watchdog = None
         if check_proxy:
             s.proxy = system.proxy_check(cfg.proxy, cfg.check_url)
+        s.port_open = bool(s.proxy and s.proxy.ok) or system.port_listening(cfg.proxy_port)
         return s
 
     # ---------- action plumbing ----------
@@ -357,7 +387,8 @@ class Controller:
                 time.sleep(0.3)
 
         def report(msg: str) -> None:
-            files.write_text(OP_STATE, json.dumps({"op": name, "msg": msg, "pid": os.getpid(), "started": time.time()}))
+            files.write_text(OP_STATE, json.dumps({"op": name, "msg": msg, "pid": os.getpid(), "started": time.time(),
+                                                  "keep": self.is_watchdog}))
             progress(msg)
 
         try:
@@ -434,42 +465,166 @@ class Controller:
             system.svc("daemon-reload")
 
     # ---------- actions ----------
-    def lock_on(self, progress: Progress = _noop) -> str:
+    def lock_on(self, progress: Progress = _noop, pid: int | None = None, ask: bool = True) -> str:
+        """The Connect button: whatever is missing between here and a locked, working route. It picks up
+        Throne's own profile when none was chosen, starts Throne, adds the rule and the blocks, tries the
+        backup profiles when the pinned one does not answer, and starts the watchdog.
+        pid: use this profile. ask=False: started by the app itself, so never ask for a password."""
         cfg = self.cfg
-        with self._op("Turning the lock on", progress) as report:
+        if not ask:
+            os.environ["CLAUDE_LOCK_NOPROMPT"] = "1"
+        with self._op("Connecting", progress) as report:
             if not self.throne.installed:
                 raise OpError("Throne is not installed")
-            if self.throne.rule_profile_id() is None and not self.throne.profile(cfg.profile_id):
+            rule = self.throne.rule_profile_id()
+            p = self.throne.profile(pid or rule or cfg.profile_id) or self.throne.suggested()
+            if not p:
                 raise OpError("Choose a Throne profile for Claude first")
+            if cfg.profile_id != p.id:
+                cfg.profile_id = p.id
+                config.save(cfg)
             settings = Path(cfg.claude_settings)
             if settings.exists() and not (STATE_DIR / "settings.json.before-lock").exists():
                 shutil.copy(settings, STATE_DIR / "settings.json.before-lock")
-            if self.throne.rule_profile_id() is None:
-                wifi = self.wifi_lock()
-
-                def change():
-                    self.throne.rule_add(cfg.profile_id)
-                    if wifi:
-                        self.throne.bind(cfg.profile_id, wifi)
-                self._throne_cycle(report, "lock", change)
+            live = system.proxy_check(cfg.proxy, cfg.check_url).ok or \
+                system.port_listening(cfg.proxy_port) and self._wait_proxy(6)       # one slow answer is not a dead proxy
+            link = self.link_lock()
+            if not live and link and cfg.auto_reconnect and not system.iface_up(link["iface"]):
+                report(f"Connecting {KIND_NAME.get(link.get('kind'), 'Wi-Fi')}…")
+                system.link_up(link["iface"])
+            if rule != p.id or not live and (system.default_iface() or not self.throne.running()):
+                self._throne_cycle(report, "lock", lambda: self._route_to(p.id))
             report("Pointing Claude at the proxy…")
             system.settings_env(settings, True, cfg.proxy, cfg.no_proxy)
             report(f"Blocking direct access in {system.HOSTS_NAME}…")
             system.hosts_block(cfg.hosts_names, STATE_DIR)
-            if cfg.kill_switch:
+            if cfg.kill_switch and not system.killswitch_ready(cfg.block_ranges):
                 report(f"Adding the {system.KS_LABEL.lower()} ({system.KS_TOOL})…")
-                system.killswitch_apply(cfg.block_ranges)
+                system.killswitch_apply(cfg.block_ranges, interactive=ask)
             report("Checking the proxy…")
             if not self._wait_proxy(20):
-                raise OpError("The proxy does not work yet, so the watchdog was not started. "
-                              "Fix the profile in Throne, then turn the lock on again.")
+                p = self._try_backups(p, report)
             report("Starting the watchdog…")
             self._install_service()
             system.svc("enable", "--now", cfg.service)
-            p = self.throne.profile(self.pinned_id())
-            msg = f"Locked to {p.name if p else self.pinned_id()}"
+            msg = f"Locked to {p.name}"
             event("lock", msg)
             return msg
+
+    def _route_to(self, pid: int) -> None:
+        """Claude's rule and link binding on this profile, and Throne connecting by itself when it starts."""
+        self.throne.rule_add(pid)
+        iface = self.wifi_lock()
+        if iface:
+            self.throne.bind(pid, iface)
+        self.throne.autoconnect(pid)
+
+    def _try_backups(self, p: Profile, report: Progress) -> Profile:
+        """The pinned profile does not answer: the first backup that does, or OpError with the reason."""
+        why = self._why_down(p)
+        link = self.link_lock()
+        nets = system.default_iface() and (not link or system.iface_up(link["iface"]))
+        spare = [q for q in map(self.throne.profile, self.cfg.failover_profiles) if q and q.id != p.id] if nets else []
+        for q in spare:
+            report(f"{p.name} does not answer, trying {q.name}…")
+            try:
+                self._throne_cycle(report, "backup", lambda i=q.id: self._route_to(i))
+                works = self._wait_proxy(12)
+            except Cancelled:
+                raise
+            except OpError:
+                works = False
+            if works:
+                self.cfg.profile_id = q.id
+                config.save(self.cfg)
+                event("failover", f"{p.name} did not answer: Claude now uses {q.name}")
+                return q
+        if spare:
+            self._throne_cycle(report, "backup", lambda: self._route_to(p.id))
+            why += f" {len(spare)} backup profile(s) did not answer either."
+        raise OpError(why)
+
+    def _why_down(self, p: Profile) -> str:
+        link = self.link_lock()
+        if link and not system.iface_up(link["iface"]):
+            name = KIND_NAME.get(link.get("kind"), "Wi-Fi")
+            return f"{name} is not connected, and Claude is locked to it. Connect {name}, or switch \"{name} only\" off."
+        if not system.default_iface():
+            return "This computer has no network connection. Claude stays blocked until it is back."
+        chk = system.proxy_check(self.cfg.proxy, self.cfg.check_url)
+        return f"Throne runs, but {p.name} does not answer ({chk.error or 'no answer'}). Choose another profile."
+
+    def start_throne(self, progress: Progress = _noop) -> str:
+        """Throne is not running: start it, connected."""
+        with self._op("Starting Throne", progress) as report:
+            if self.throne.running():
+                return "Throne is already running"
+            self.throne.autoconnect(self.pinned_id())
+            report("Starting Throne…")
+            self.throne.start()
+            event("throne", "Throne was not running: started it")
+            return "Throne started"
+
+    # ---------- backup profiles ----------
+    def suggest_backups(self, n: int = 3) -> list[int]:
+        """The fastest profiles in Throne's own last test: another server than the pinned one, none that tested in a blocked
+        country, and the pinned profile's country first, so a switch does not move Claude abroad."""
+        ps = self.throne.profiles()
+        cur = next((p for p in ps if p.id == self.pinned_id()), None)
+        home = ((self.exit_state() or {}).get("country") or (cur.country if cur else "")).upper()
+        blocked = {c.upper() for c in self.cfg.blocked_countries}
+        seen = {cur.server} if cur else set()
+        res = []
+        for p in sorted(ps, key=lambda p: (p.country.upper() != home, p.latency)):
+            if p.latency > 0 and p.server and p.server not in seen and p.country.upper() not in blocked:
+                seen.add(p.server)
+                res.append(p.id)
+        return [i for i in res if not cur or i != cur.id][:n]
+
+    def backups_auto(self, progress: Progress = _noop) -> str:
+        ids = self.suggest_backups()
+        if not ids:
+            raise OpError("Throne has no good test results to choose from: test your profiles in Throne, then try again")
+        self.set_option(failover_profiles=ids)
+        return "Backup profiles: " + ", ".join(self.throne.profile(i).name for i in ids)
+
+    # ---------- daily report ----------
+    def report_text(self) -> str:
+        """The last 24 hours in a few words."""
+        h = self.history(24)
+        ok, bad = sum(d["ok"] for d in h), sum(d["fail"] for d in h)
+        if not ok + bad:
+            return "No checks in the last 24 hours"
+        ms = sorted(d["ms"] for d in h if d.get("ms"))
+        since = time.time() - 86400
+        kinds = [e["kind"] for e in events(500) if e["t"] >= since]
+        out = [f"{100 * ok / (ok + bad):.2f}% up", f"{kinds.count('down')} drop(s)"]
+        if ms:
+            out.append(f"median {ms[len(ms) // 2]} ms")
+        if kinds.count("failover"):
+            out.append(f"{kinds.count('failover')} profile switch(es)")
+        ex = self.exit_state() or {}
+        if ex.get("country"):
+            out.append(f"exit {ex['country']}")
+        return " · ".join(out)
+
+    def send_report(self, progress: Progress = _noop) -> str:
+        text = self.report_text()
+        alert(self.cfg, "report", "Last 24 hours", text, urgent=False)
+        return text
+
+    def _daily_report(self, now: float) -> None:
+        t = datetime.fromtimestamp(now)
+        day = t.strftime("%Y-%m-%d")
+        if t.hour < self.cfg.daily_report_hour:
+            return
+        try:
+            if json.loads(files.read_text(REPORT_STATE)).get("day") == day:
+                return
+        except (OSError, ValueError):
+            pass
+        files.write_text(REPORT_STATE, json.dumps({"day": day}))
+        self.send_report()
 
     def lock_off(self, progress: Progress = _noop) -> str:
         with self._op("Turning the lock off", progress) as report:
@@ -604,7 +759,7 @@ class Controller:
     def cancel_op() -> bool:
         """Stop the running Throne action; it puts Throne back up before it exits."""
         b = _op_busy()
-        if not b:
+        if not b or b.get("keep"):
             return False
         return system.interrupt(b["pid"])
 
@@ -935,12 +1090,16 @@ class Controller:
                     mode = sub[-1] if sub else ""
                     return self.learn_mode(mode) if mode in learn.MODES else "Modes: " + " · ".join(learn.MODES)
                 return learn.summary(self.learn_status())
+            if cmd == "report":
+                return self.report_text()
+            if cmd in ("connect", "on"):
+                return self.lock_on()
             if cmd == "history":
                 h = self.history(24)
                 ok_ = sum(d["ok"] for d in h)
                 fail = sum(d["fail"] for d in h)
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
-            return ("Claude Lock commands:\n/cl — status\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
+            return ("Claude Lock commands:\n/cl — status\n/cl connect\n/cl report — the last 24 hours\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
                     "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl prompts — approvals waiting\n"
                     "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>\n"
                     "/cl learn — what Claude learned · /cl learn on|off|frozen|reset · /cl learn forget <n>")
@@ -1194,12 +1353,14 @@ class Controller:
         thaw, or resume what was killed mid-task. Also: reconnect the locked link, fail over to backup
         profiles, check the exit country. dry_run: report only, never touch a process or Throne."""
         cfg = self.cfg
+        self.is_watchdog = True
         mode = "kill" if cfg.on_drop == "kill" else "freeze"
         fz = sessions.frozen_state()
         fails, oks = 0, 0
         down = bool(fz.get("pids"))                  # a previous watchdog left sessions frozen
         down_since = fz.get("since", time.time())
         killed_at = 0.0
+        starts, last_start = 0, 0.0                # Throne started by us in this outage
         last_exit, last_reconnect, last_failover, last_ks = 0.0, 0.0, 0.0, 0.0
         told: set[str] = set()                    # approval prompts already announced
         ring: list[int] = []
@@ -1270,6 +1431,11 @@ class Controller:
                         alert(cfg, "prompt", f"{pr['label']} is waiting for your approval",
                               pr["question"][-600:] + f"\n\nApprove in the app or phone, or /cl approve {i + 1}")
                 told &= {pr["key"] for pr in ps}
+            if cfg.daily_report and not dry_run:
+                try:
+                    self._daily_report(now)
+                except Exception as e:             # a report must never stop the watchdog
+                    say(f"daily report failed: {e}")
             bad_exit = cfg.freeze_on_bad_exit and bool(ex.get("bad"))
             healthy = chk.ok and not bad_exit
 
@@ -1287,7 +1453,7 @@ class Controller:
                 bucket["fail"] += 1
 
             if healthy:
-                fails, oks = 0, oks + 1
+                fails, oks, starts = 0, oks + 1, 0
             else:
                 fails, oks = fails + 1, 0
 
@@ -1328,6 +1494,16 @@ class Controller:
                                       "closed. The ones in the middle of a task reopen by themselves when it is back.")
                             else:
                                 event("kill", f"Watchdog killed {n} Claude process(es)")
+                # Throne itself is gone (closed, crashed, or not started after a login): the 10 s let an autostart win
+                if (cfg.auto_connect and not dry_run and starts < 5 and now - down_since >= 10 and now - last_start > 30 and not _op_busy()
+                        and not self.throne.running() and self.throne.rule_profile_id() is not None):
+                    starts, last_start = starts + 1, now
+                    try:
+                        say(self.start_throne())
+                    except Exception as e:         # busy, or no desktop to start it on yet: try again
+                        say(f"could not start Throne: {e}")
+                        if starts == 5:
+                            event("throne", f"Throne could not be started: {e}")
                 # the locked link dropped: try to bring it back
                 ll = self.link_lock()
                 if ll and cfg.auto_reconnect and not system.iface_up(ll["iface"]) and now - last_reconnect > 30:

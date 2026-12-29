@@ -214,6 +214,8 @@ def make_handler(ctl, fails: _Fails):
         "approve": lambda a: ctl.answer_prompt(str(a["id"]), flag(a, "yes")),
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
+        "backups-auto": lambda a: ctl.backups_auto(),
+        "report": lambda a: ctl.send_report(),
         "sync": lambda a: ctl.sync(),
         "restart-throne": lambda a: ctl.restart_throne(),
         "lock": lambda a: ctl.lock_on() if flag(a, "on") else ctl.lock_off(),
@@ -327,7 +329,7 @@ def make_handler(ctl, fails: _Fails):
                 if u.path == "/v1/profiles":
                     cur = ctl.pinned_id()
                     return self._send(200, [{"id": p.id, "name": p.name, "group": p.group, "proto": p.proto,
-                                             "core": p.core, "server": p.server, "current": p.id == cur}
+                                             "core": p.core, "server": p.server, "tested": p.tested, "current": p.id == cur}
                                             for p in ctl.throne.profiles()])
                 if u.path == "/v1/rules":
                     return self._send(200, RULES)
@@ -371,13 +373,17 @@ def make_handler(ctl, fails: _Fails):
     return H
 
 
-OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch")
+OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch",
+               "auto_connect", "daily_report", "daily_report_hour")
 _OPTION_OK = {
     "on_drop": lambda v: v in ("freeze", "kill"),
     "freeze_max": lambda v: type(v) is int and 60 <= v <= 7200,
     "auto_resume": lambda v: type(v) is bool,
     "failover_profiles": lambda v: isinstance(v, list) and all(type(x) is int for x in v),
     "failover_after": lambda v: type(v) is int and 10 <= v <= 3600,
+    "auto_connect": lambda v: type(v) is bool,
+    "daily_report": lambda v: type(v) is bool,
+    "daily_report_hour": lambda v: type(v) is int and 0 <= v <= 23,
 }
 
 
