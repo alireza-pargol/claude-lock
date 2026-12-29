@@ -597,10 +597,8 @@ def services_and_api():
     api.service_running = lambda: True
     pd = c.phone_pair("Pixel")
     tok = parse_qs(urlparse(pd["uri"]).query)["t"][0]
-    srv = api.ThreadingHTTPServer(("127.0.0.1", c.cfg.api_port), api.make_handler(c, api._Fails()))
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(api.CERT, api.KEY)
-    srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+    srv = api.Server(("127.0.0.1", c.cfg.api_port), api.make_handler(c, api._Fails()))
+    srv.secure(api.CERT, api.KEY)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     trust = ssl.create_default_context(cafile=str(api.CERT))
     trust.check_hostname = False

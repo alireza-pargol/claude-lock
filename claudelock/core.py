@@ -64,9 +64,9 @@ def _noop(_: str) -> None:
 
 
 # ---------- events ----------
-def event(kind: str, msg: str) -> None:
+def event(kind: str, msg: str, **more) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    files.append_text(EVENTS, json.dumps({"t": time.time(), "kind": kind, "msg": msg}, ensure_ascii=False) + "\n")
+    files.append_text(EVENTS, json.dumps({"t": time.time(), "kind": kind, "msg": msg, **more}, ensure_ascii=False) + "\n")
     try:
         if EVENTS.stat().st_size > 200_000:
             lines = files.read_text(EVENTS).splitlines()[-500:]
@@ -77,7 +77,7 @@ def event(kind: str, msg: str) -> None:
 
 def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) -> None:
     """An event, a desktop notification and (when enabled) a Telegram message."""
-    event(kind, f"{title}: {body}" if body else title)
+    event(kind, f"{title}: {body}" if body else title, alert={"title": title, "body": body, "urgent": urgent})
     system.notify(title, body, urgent)
     if cfg.telegram:
         icon = {"down": "🔴", "kill": "☠️", "freeze": "🧊", "up": "🟢", "resume": "▶️", "failover": "🔀",
@@ -113,6 +113,25 @@ def events(n: int = 50) -> list[dict]:
         except ValueError:
             pass
     return res[::-1]
+
+
+def wait_event(since: float, seconds: float) -> dict:
+    """For a phone that watches in the background: answers as soon as something newer than `since` happened, or after
+    `seconds`. {"now": the time to ask from next, "alerts": [{"t", "kind", "title", "body", "urgent"}…]}, oldest first."""
+    end, seen = time.monotonic() + seconds, None
+    while True:
+        try:
+            at = EVENTS.stat().st_mtime_ns
+        except OSError:
+            at = 0
+        if at != seen:
+            seen = at
+            new = [e for e in events(100)[::-1] if e["t"] > since]
+            if new:
+                return {"now": new[-1]["t"], "alerts": [{"t": e["t"], "kind": e["kind"], **e["alert"]} for e in new if e.get("alert")]}
+        if time.monotonic() >= end:
+            return {"now": since, "alerts": []}
+        time.sleep(1)
 
 
 # ---------- snapshot ----------

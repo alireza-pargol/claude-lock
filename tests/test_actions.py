@@ -641,10 +641,8 @@ ok(q["t"] not in api.DEVICES.read_text(), "only a hash of the token is stored")
 ok(oct(api.DEVICES.stat().st_mode & 0o777) == "0o600" and oct(api.KEY.stat().st_mode & 0o777) == "0o600",
    "devices file and TLS key are private")
 ok(len(api.qr_png(pd["uri"])) > 500 and "█" in api.qr_text(pd["uri"]), "QR renders as PNG and as text")
-srv = api.ThreadingHTTPServer(("127.0.0.1", c.cfg.api_port), api.make_handler(c, api._Fails()))
-tls = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
-tls.load_cert_chain(api.CERT, api.KEY)
-srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+srv = api.Server(("127.0.0.1", c.cfg.api_port), api.make_handler(c, api._Fails()))
+srv.secure(api.CERT, api.KEY)
 _th.Thread(target=srv.serve_forever, daemon=True).start()
 
 
@@ -664,7 +662,9 @@ def call(method, path, token=None, body=None):
     return fp, r.status, json.loads(r.read() or b"null")
 
 
+half = _so.create_connection(("127.0.0.1", c.cfg.api_port))     # a phone that vanished in the middle of the handshake
 fp, code, d = call("GET", "/v1/ping")
+half.close()
 ok(code == 200 and fp == q["f"], "ping works and the certificate matches the pinned fingerprint")
 _, code, _ = call("GET", "/v1/status", "wrong-token")
 ok(code == 401, "a wrong token is refused")
@@ -678,6 +678,22 @@ _, code, hist = call("GET", "/v1/history", q["t"])
 ok(code == 200 and len(hist["hourly"]) == 24, "history served")
 fake_pids[:] = [7777, 8888]
 calls[:] = [x for x in calls if x[0] != "signal"]
+core.time = __import__("time")
+core.EVENTS.unlink(missing_ok=True)                 # some above are from a clock that ran ahead
+_, code, w0 = call("GET", "/v1/wait", q["t"])
+ok(code == 200 and w0["now"] > 0 and w0["alerts"] == [], "a phone starts watching from now on")
+_, code, w1 = call("GET", f"/v1/wait?since={w0['now']}&s=1", q["t"])
+ok(w1 == {"now": w0["now"], "alerts": []}, "nothing happened: it hears so after the time it asked for")
+_th.Timer(0.5, lambda: core.alert(c.cfg, "down", "Claude route down", "why")).start()
+began = __import__("time").monotonic()
+_, code, w1 = call("GET", f"/v1/wait?since={w0['now']}&s=15", q["t"])
+ok([(a["kind"], a["title"], a["body"], a["urgent"]) for a in w1["alerts"]] == [("down", "Claude route down", "why", True)]
+   and __import__("time").monotonic() - began < 5 and w1["now"] > w0["now"], "an alert is told at once")
+core.event("unlock", "Lock off")
+_, code, w2 = call("GET", f"/v1/wait?since={w1['now']}&s=15", q["t"])
+ok(w2["alerts"] == [] and w2["now"] > w1["now"], "another change wakes the phone too, without an alert")
+_, code, _ = call("GET", "/v1/wait", "wrong-token")
+ok(code == 401, "only for paired phones")
 _, code, u = call("GET", "/v1/usage?days=3", q["t"])
 ok(code == 200 and len(u["days"]) == len(u["daily"]) == 3 and all("path" not in x for x in u["projects"]), "token use, without the folders' full paths")
 _, code, r = call("POST", "/v1/actions/kill", q["t"], {})

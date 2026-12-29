@@ -13,6 +13,7 @@ import os
 import secrets
 import socket
 import ssl
+import sys
 import threading
 import time
 import traceback
@@ -150,7 +151,7 @@ class _Fails:
 
 
 def make_handler(ctl, fails: _Fails):
-    from .core import events, snapshot_json
+    from .core import events, snapshot_json, wait_event
 
     seen_lock = threading.Lock()
     cfg_seen = {"at": _config_stamp()}
@@ -240,6 +241,7 @@ def make_handler(ctl, fails: _Fails):
     class H(BaseHTTPRequestHandler):
         server_version = f"ClaudeLock/{__version__}"
         protocol_version = "HTTP/1.1"          # keep-alive: the phone polls every few seconds
+        timeout = 90                           # a phone that vanished in the middle of something does not hold a thread
 
         def log_message(self, fmt, *args):     # quiet: the journal gets only real problems
             pass
@@ -314,6 +316,11 @@ def make_handler(ctl, fails: _Fails):
                     return self._send(200, ctl.phone_status()["devices"])
                 if u.path == "/v1/events":
                     return self._send(200, events(int(q.get("n", ["40"])[0])))
+                if u.path == "/v1/wait":           # the phone app in the background: one open question, no polling
+                    since = float(q.get("since", ["0"])[0])
+                    if not since:                  # from now on
+                        return self._send(200, {"now": time.time(), "alerts": []})
+                    return self._send(200, wait_event(since, max(1, min(float(q.get("s", ["60"])[0]), 150))))
                 if u.path == "/v1/history":
                     hours = int(q.get("hours", ["24"])[0])
                     h = ctl.history(hours)
@@ -411,17 +418,29 @@ def _exit_msg(d: dict) -> str:
     return f"Claude comes out in {d['country']} ({d['ip']})" + (" — a blocked region!" if d.get("bad") else "")
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), OSError):       # a phone that lost its network is no error of ours
+            super().handle_error(request, client_address)
+
+    def secure(self, cert: Path, key: Path) -> None:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(cert, key)
+        # the handshake happens in the connection's own thread: one phone that stops in the middle of it (out of
+        # reach, asleep) would otherwise keep every other phone waiting
+        self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+
+
 def serve(ctl) -> None:
     """Run the API (claude-lock-api.service). sudo never prompts from here: actions that need the
     password say so instead of opening a dialog on an unattended screen."""
     os.environ["CLAUDE_LOCK_NOPROMPT"] = "1"
     ensure_cert()
-    srv = ThreadingHTTPServer(("0.0.0.0", ctl.cfg.api_port), make_handler(ctl, _Fails()))
-    srv.daemon_threads = True
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_2
-    tls.load_cert_chain(CERT, KEY)
-    srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+    srv = Server(("0.0.0.0", ctl.cfg.api_port), make_handler(ctl, _Fails()))
+    srv.secure(CERT, KEY)
     print(f"[claude-lock api] listening on :{ctl.cfg.api_port} ({', '.join(addresses())}), "
           f"{len(devices())} paired device(s), fingerprint {fingerprint()[:16]}…", flush=True)
     srv.serve_forever()
