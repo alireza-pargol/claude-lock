@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+import 'background.dart';
 import 'control.dart';
 import 'model.dart';
 import 'overview.dart';
@@ -77,9 +78,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     current = computers.isEmpty ? 0 : i.clamp(0, computers.length - 1);
     model = computers.isEmpty
         ? null
-        : (ComputerModel(computers[current], onSaved: () => Store.save(computers))..start());
+        : (ComputerModel(computers[current], onSaved: _save)..start());
+    _handOver();
     setState(() {});
   }
+
+  Future<void> _save() async {
+    await Store.save(computers);
+    _handOver();
+  }
+
+  /// The widget, the Quick Settings button and the background watch work without this app running.
+  void _handOver() => const Background().computers(computers, model?.computer).ignore();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) =>
@@ -354,6 +364,7 @@ class _More extends StatelessWidget {
               ),
           ],
         ),
+        if (computers.isNotEmpty && const Background().supported) const BackgroundSection(),
         Section(title: 'About', children: [
           ListTile(
             leading: const Icon(Icons.shield_rounded),

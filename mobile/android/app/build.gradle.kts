@@ -36,6 +36,11 @@ android {
         versionName = flutter.versionName
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED") } // Robolectric's TLS looks in there
+    }
+
     signingConfigs {
         create("release") {
             if (keyProps.getProperty("storeFile") != null) {
@@ -54,6 +59,11 @@ android {
                 signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
 }
 
 kotlin {

@@ -62,6 +62,8 @@ jobs:
       - run: flutter test
       - run: dart run flutter_launcher_icons
       - run: flutter build apk --release
+      - name: Tests of the background parts
+        run: cd android && ./gradlew :app:testDebugUnitTest --console=plain
       - run: mv build/app/outputs/flutter-apk/app-release.apk "claude-lock-${{ needs.version.outputs.v }}.apk"
       - uses: actions/upload-artifact@v4
         with:

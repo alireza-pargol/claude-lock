@@ -14,6 +14,7 @@ class ComputerModel extends ChangeNotifier {
 
   Map<String, dynamic>? st;
   Map<String, dynamic>? hist;
+  Map<String, dynamic>? usage; // tokens per day and project; null from a computer that does not count them
   List<Map> events = [];
   List<Map>? profiles;
   List<Map> devices = [];
@@ -72,6 +73,12 @@ class ComputerModel extends ChangeNotifier {
         events = ((await api.get('/v1/events?n=60')) as List).cast<Map>();
         if (complete) devices = ((await api.get('/v1/devices')) as List).cast<Map>();
         _tell();
+        try {
+          usage = (await api.get('/v1/usage')) as Map<String, dynamic>;
+          _tell();
+        } on ApiError catch (_) {
+          // an older computer, or it cannot read them: nothing to show
+        }
       }
     } on ApiError catch (e) {
       failures++;

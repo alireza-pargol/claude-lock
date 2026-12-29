@@ -1136,7 +1136,7 @@ class Controller:
                 fail = sum(d["fail"] for d in h)
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
             return ("Claude Lock commands:\n/cl — status\n/cl connect\n/cl report — the last 24 hours\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
-                    "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl prompts — approvals waiting\n"
+                    "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl usage — tokens per day and project\n/cl prompts — approvals waiting\n"
                     "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>\n"
                     "/cl learn — what Claude learned · /cl learn on|off|frozen|reset · /cl learn forget <n>")
         except OpError as e:

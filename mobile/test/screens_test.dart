@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:claude_lock/api.dart';
+import 'package:claude_lock/background.dart';
 import 'package:claude_lock/control.dart';
 import 'package:claude_lock/main.dart';
 import 'package:claude_lock/model.dart';
@@ -78,6 +79,10 @@ void main() {
     expect(find.text('Locked & live'), findsOneWidget);
     expect(find.text('8 of 8 good'), findsOneWidget);
     await shoot(t, 'overview');
+    expect(find.text('12.7M new, 244.5M read from the cache'), findsOneWidget);
+    await t.tap(find.text('Mon'));
+    await t.pumpAndSettle();
+    expect(find.text('5.2M'), findsOneWidget, reason: 'a tap on a day shows its number');
     await t.tap(find.text('Approve'));
     await t.pumpAndSettle();
     expect(api.done.single.$1, 'approve');
@@ -95,6 +100,7 @@ void main() {
     final (m, api) = await open(s);
     await show(t, live(m, (m) => Overview(m, onSessions: () {})), b: Brightness.dark);
     expect(find.text('Missing: hosts block'), findsOneWidget);
+    expect(find.textContaining('Token use'), findsNothing, reason: 'an older computer does not count them');
     await shoot(t, 'overview-broken');
     await t.tap(find.text('Repair'));
     await t.pumpAndSettle();
@@ -142,6 +148,27 @@ void main() {
     expect(m.connectLabel, '');
     m.st!['lock'] = 'off';
     expect(m.connectLabel, 'Connect');
+  });
+
+  testWidgets('while the app is closed: watching, and what Android still needs for it', (t) async {
+    final b = FakeBackground();
+    await show(t, ListView(padding: const EdgeInsets.all(14), children: [BackgroundSection(background: b)]), height: 700);
+    expect(find.text('Battery saving may delay them'), findsNothing, reason: 'only matters while it watches');
+    b.refuse = true;
+    await t.tap(find.text('Watch in the background'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Android blocks notifications'), findsOneWidget);
+    expect(t.widget<SwitchListTile>(find.byType(SwitchListTile)).value, false);
+    expect(find.text('Notifications are off'), findsOneWidget);
+    b.refuse = false;
+    await t.tap(find.text('Watch in the background'));
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(find.byType(SwitchListTile)).value, true);
+    await shoot(t, 'background');
+    for (final what in ['Battery saving may delay them', 'Home screen widget', 'Quick Settings button']) {
+      await t.tap(find.descendant(of: row(what), matching: find.byType(FilledButton)));
+    }
+    expect(b.opened, ['battery', 'widget', 'tile']);
   });
 
   testWidgets('this phone: VPN off, one button opens the VPN app', (t) async {

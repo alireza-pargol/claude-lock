@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_background">#FFFFFBFA</color>
+    <color name="widget_text">#FF231917</color>
+    <color name="widget_dim">#FF6B5B56</color>
+    <string name="widget_about">Is Claude locked and live on your computer, with a button to connect</string>
+</resources>

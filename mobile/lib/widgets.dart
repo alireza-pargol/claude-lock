@@ -314,6 +314,56 @@ class _BarsPainter extends CustomPainter {
   bool shouldRepaint(covariant _BarsPainter old) => old.hours != hours;
 }
 
+/// Tokens per day, one bar each. Tap a day for its number.
+class DayBars extends StatefulWidget {
+  const DayBars(this.days, this.values, {super.key});
+  final List<String> days;
+  final List<num> values;
+  @override
+  State<DayBars> createState() => _DayBarsState();
+}
+
+class _DayBarsState extends State<DayBars> {
+  int? picked;
+
+  static const _names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  String _name(int i) => _names[DateTime.parse(widget.days[i]).weekday - 1];
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    final hi = widget.values.fold<num>(1, (a, b) => a > b ? a : b);
+    final small = TextStyle(fontSize: 11, color: Theme.of(context).hintColor);
+    return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+      for (var i = 0; i < widget.values.length; i++)
+        Expanded(
+          child: Semantics(
+            label: '${_name(i)}: ${tok(widget.values[i])} tokens',
+            excludeSemantics: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => picked = picked == i ? null : i),
+              child: Column(children: [
+                Text(picked == i ? tok(widget.values[i]) : '', style: small.copyWith(color: c.onSurface, fontWeight: FontWeight.w700), maxLines: 1),
+                const SizedBox(height: 2),
+                Container(
+                  height: widget.values[i] == 0 ? 3 : 4 + 72 * widget.values[i] / hi,
+                  width: 24,
+                  decoration: BoxDecoration(
+                    color: widget.values[i] == 0 ? c.onSurface.withValues(alpha: .10) : levelColors['busy'],
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(_name(i), style: small, maxLines: 1),
+              ]),
+            ),
+          ),
+        ),
+    ]);
+  }
+}
+
 // ---------- acting on the computer ----------
 void say(BuildContext context, String text) => ScaffoldMessenger.of(context)
   ..hideCurrentSnackBar()

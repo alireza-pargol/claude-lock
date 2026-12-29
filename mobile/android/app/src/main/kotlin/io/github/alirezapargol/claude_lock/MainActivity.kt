@@ -1,13 +1,24 @@
 package io.github.alirezapargol.claude_lock
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -36,7 +47,80 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "claudelock/background").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "computers" -> {
+                    Vault.save(this, call.arguments as String)
+                    if (Vault.watching(this)) WatchService.start(this, "watch")
+                    else if (Vault.state(this) == null) thread { askOnce(applicationContext) } // a widget that is already there
+                    result.success(null)
+                }
+                "state" -> result.success(background())
+                "watch" -> {
+                    val on = call.arguments as Boolean
+                    if (on && Build.VERSION.SDK_INT >= 33 && !mayNotify()) {
+                        asking?.success(background())
+                        asking = result
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 71)
+                    } else {
+                        watch(on)
+                        result.success(background())
+                    }
+                }
+                "notifications" -> {
+                    startActivity(if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(null)
+                }
+                "battery" -> {
+                    @SuppressLint("BatteryLife") // its whole job is to tell you at once
+                    val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                    startActivity(i)
+                    result.success(null)
+                }
+                "widget" -> {
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        AppWidgetManager.getInstance(this).requestPinAppWidget(ComponentName(this, LockWidget::class.java), null, null)
+                    }
+                    result.success(null)
+                }
+                "tile" -> {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        getSystemService(StatusBarManager::class.java).requestAddTileService(
+                            ComponentName(this, LockTile::class.java), "Claude Lock", Icon.createWithResource(this, R.drawable.ic_shield), mainExecutor) {}
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
+
+    private var asking: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code != 71) return
+        if (mayNotify()) watch(true) // refused: nothing could be told, so nothing is watched
+        asking?.success(background())
+        asking = null
+    }
+
+    private fun watch(on: Boolean) {
+        Vault.watch(this, on)
+        if (on) WatchService.start(this, "watch") else stopService(Intent(this, WatchService::class.java))
+    }
+
+    private fun mayNotify() = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    private fun background(): Map<String, Boolean> = mapOf(
+        "watching" to Vault.watching(this),
+        "notifications" to mayNotify(),
+        "battery" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
+        "widget" to (Build.VERSION.SDK_INT >= 26 && AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported),
+        "tile" to (Build.VERSION.SDK_INT >= 33),
+    )
 
     /** Installed apps with a VPN service and a screen to open (visible to us through <queries>). */
     private fun vpnApps(): List<Map<String, String>> =

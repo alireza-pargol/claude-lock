@@ -1,0 +1,219 @@
+package io.github.alirezapargol.claude_lock
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.InetAddress
+import java.net.Socket
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+
+/** The background parts against a computer that answers like the real API, over real TLS. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class BackgroundTest {
+    private val app: Context get() = RuntimeEnvironment.getApplication()
+    private val notes get() = shadowOf(app.getSystemService(NotificationManager::class.java))
+    private val pool = Executors.newCachedThreadPool()
+    private lateinit var server: SSLServerSocket
+    private lateinit var print: String
+    private val asked = CopyOnWriteArrayList<String>()
+    private val waits = LinkedBlockingQueue<String>()
+
+    @Volatile
+    private var status = """{"health":{"level":"ok","title":"Locked & live","detail":""},"profile":{"name":"Oslo"},"connect":"","prompts":[]}"""
+
+    @Volatile
+    private var knowsWait = true
+
+    @Before
+    fun computer() {
+        val store = File.createTempFile("cert", ".p12").apply { delete() }
+        val tool = File(System.getProperty("java.home"), "bin/keytool").path
+        ProcessBuilder(tool, "-genkeypair", "-alias", "a", "-keyalg", "EC", "-dname", "CN=claude-lock", "-storetype", "PKCS12",
+            "-keystore", store.path, "-storepass", "secret").redirectErrorStream(true).start().waitFor()
+        val ks = KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, "secret".toCharArray()) } }
+        store.delete()
+        print = MessageDigest.getInstance("SHA-256").digest(ks.getCertificate("a").encoded).joinToString("") { "%02x".format(it) }
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, "secret".toCharArray()) }
+        val tls = SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
+        server = tls.serverSocketFactory.createServerSocket(0, 50, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        pool.execute {
+            while (true) {
+                val s = runCatching { server.accept() }.getOrNull() ?: break
+                pool.execute { runCatching { s.use(::answer) }.onFailure { it.printStackTrace() } }
+            }
+        }
+        Vault.key = { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
+    }
+
+    /** One request, one answer, over. */
+    private fun answer(s: Socket) {
+        val from = s.getInputStream().buffered()
+        fun line() = buildString {
+            while (true) {
+                val c = from.read()
+                if (c < 0 || c == '\n'.code) break
+                if (c != '\r'.code) append(c.toChar())
+            }
+        }
+        val (method, path) = line().split(" ").also { if (it.size < 2) return }
+        val heads = generateSequence { line().ifEmpty { null } }.associate { it.substringBefore(":").lowercase() to it.substringAfter(": ") }
+        val body = ByteArray(heads["content-length"]?.toInt() ?: 0).also { b -> for (i in b.indices) b[i] = from.read().toByte() }
+        asked += "$method $path ${body.decodeToString()}".trim()
+        val (code, text) = when {
+            heads["authorization"] != "Bearer t" -> 401 to """{"error":"Not paired"}"""
+            path == "/v1/status" -> 200 to status
+            path.startsWith("/v1/wait") && !knowsWait -> 404 to """{"error":"unknown path"}"""
+            path == "/v1/wait" -> 200 to """{"now":1000.5,"alerts":[]}"""
+            path.startsWith("/v1/wait") -> 200 to (waits.poll(20, TimeUnit.SECONDS) ?: """{"now":1000.5,"alerts":[]}""")
+            path == "/v1/actions/lock" -> 200 to """{"ok":true,"message":"Locked to Oslo"}"""
+            path == "/v1/actions/approve" -> 200 to """{"ok":true,"message":"Approved"}"""
+            else -> 409 to """{"ok":false,"message":"no"}"""
+        }
+        val data = text.toByteArray()
+        s.getOutputStream().run {
+            write("HTTP/1.1 $code X\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n".toByteArray() + data)
+            flush()
+        }
+    }
+
+    @After
+    fun stop() {
+        server.close()
+        pool.shutdownNow()
+    }
+
+    private fun paired(token: String = "t", fingerprint: String = print, vararg hosts: String = arrayOf("127.0.0.1")) = JSONObject()
+        .put("deviceId", "dev1").put("name", "desk").put("hosts", JSONArray(hosts.toList())).put("port", server.localPort)
+        .put("token", token).put("fingerprint", fingerprint)
+
+    private fun until(what: String, ok: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!ok()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("$what. Asked: $asked. Shown: ${shown()}")
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+    }
+
+    private fun shown() = notes.allNotifications.map { it.extras.getString(Notification.EXTRA_TITLE) ?: "" }
+
+    @Test
+    fun onlyThePinnedCertificate() {
+        assertEquals("Oslo", Remote(Computer(paired())).get("/v1/status").getJSONObject("profile").getString("name"))
+        assertTrue(runCatching { Remote(Computer(paired(fingerprint = "00".repeat(32)))).get("/v1/status") }.isFailure)
+        assertEquals("the token never left for a stranger", 1, asked.size)
+    }
+
+    @Test
+    fun theNextAddressWhenOneIsGone() {
+        val c = Computer(paired(hosts = arrayOf("127.0.0.2", "127.0.0.1")))
+        Remote(c).get("/v1/status")
+        assertEquals("the one that answered comes first from now on", listOf("127.0.0.1", "127.0.0.2"), c.hosts)
+        val e = runCatching { Remote(c).act("nope", JSONObject()) }.exceptionOrNull() as Refused
+        assertEquals("409 no", "${e.code} ${e.message}")
+        assertEquals("an action is sent once", 1, asked.count { it.startsWith("POST") })
+    }
+
+    @Test
+    fun theVaultKeepsTheTokenSecret() {
+        Vault.save(app, JSONArray().put(paired(token = "very-secret")).toString())
+        assertEquals("very-secret", Vault.computers(app).single().token)
+        assertFalse(app.getSharedPreferences("background", 0).all.values.any { "very-secret" in it.toString() })
+        Vault.key = { SecretKeySpec(ByteArray(16) { 9 }, "AES") }
+        assertTrue("a backup on another phone: as if never paired", Vault.computers(app).isEmpty())
+    }
+
+    @Test
+    fun watchesAndTells() {
+        Vault.save(app, JSONArray().put(paired()).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent(app, WatchService::class.java).setAction("watch")).create().startCommand(0, 1)
+        until("it asks and then waits") { asked.any { it.startsWith("GET /v1/wait?since=1000.5") } }
+        assertEquals("ok", Vault.state(app)!!.getString("level"))
+        assertEquals("Claude goes through Oslo", Vault.state(app)!!.getString("detail"))
+
+        status = """{"health":{"level":"bad","title":"Proxy down","detail":"x"},"profile":{"name":"Oslo"},"connect":"Connect",
+            "prompts":[{"id":"p1","key":"k1","label":"api","question":"Run: rm x?"}]}"""
+        waits.put("""{"now":1001,"alerts":[{"t":1001,"kind":"down","title":"Claude route down","body":"why","urgent":true},
+            {"t":1001,"kind":"prompt","title":"api is waiting for your approval","body":"","urgent":true}]}""")
+        until("the drop and the question") { "Claude route down" in shown() && "api is waiting for your approval" in shown() }
+        assertEquals("told once", 1, shown().count { "waiting" in it })
+        assertEquals("Connect", Vault.state(app)!!.getString("connect"))
+
+        val ask = notes.allNotifications.first { "waiting" in it.extras.getString(Notification.EXTRA_TITLE)!! }
+        assertEquals(listOf("Deny", "Approve"), ask.actions.map { it.title })
+        assertTrue("a locked phone must be unlocked first", ask.actions.all { it.isAuthenticationRequired })
+        assertTrue("two buttons, two intents", ask.actions[0].actionIntent != ask.actions[1].actionIntent)
+        s.withIntent(shadowOf(ask.actions[1].actionIntent).savedIntent).startCommand(0, 2)
+        until("the answer goes to the computer") { asked.any { it.startsWith("POST /v1/actions/approve") } }
+        assertEquals("p1 true", JSONObject(asked.first { it.startsWith("POST") }.substringAfter("approve ")).let { "${it["id"]} ${it["yes"]}" })
+        until("and the question goes away") { shown().none { "waiting" in it } }
+
+        waits.put("""{"now":1002.25,"alerts":[{"t":1002,"kind":"up","title":"Claude route is back","body":"","urgent":false}]}""")
+        until("back replaces down") { "Claude route is back" in shown() && "Claude route down" !in shown() }
+        until("it goes on from there") { asked.any { "since=1002.25" in it } }
+        s.destroy()
+    }
+
+    @Test
+    fun aComputerWithAnOlderVersion() {
+        knowsWait = false
+        status = status.replace("\"prompts\":[]", "\"prompts\":[{\"id\":\"p1\",\"key\":\"k1\",\"label\":\"api\",\"question\":\"?\"}]")
+        Vault.save(app, JSONArray().put(paired()).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent().setAction("watch")).create().startCommand(0, 1)
+        until("questions are told all the same") { "api is waiting for your approval" in shown() }
+        s.destroy()
+    }
+
+    @Test
+    fun noLongerPaired() {
+        Vault.save(app, JSONArray().put(paired(token = "old")).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent().setAction("watch")).create().startCommand(0, 1)
+        until("it says so") { "desk no longer knows this phone" in shown() }
+        Thread.sleep(300)
+        assertEquals("and does not go on asking", 1, asked.size)
+        s.destroy()
+    }
+
+    @Test
+    fun connectFromTheWidgetWithoutWatching() {
+        Vault.save(app, JSONArray().put(paired()).toString())
+        val i = shadowOf(WatchService.pending(app, "connect", "dev1")).savedIntent
+        val s = Robolectric.buildService(WatchService::class.java, i).create().startCommand(0, 1)
+        until("the result is told") { "desk" in shown() }
+        assertTrue(asked.any { it == """POST /v1/actions/lock {"on":true}""" })
+        until("the service ends by itself") { shadowOf(s.get()).isStoppedBySelf }
+        assertNotNull(Vault.state(app))
+        s.destroy()
+    }
+}

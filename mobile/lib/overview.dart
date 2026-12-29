@@ -20,6 +20,7 @@ class Overview extends StatelessWidget {
           _checks(context),
           _network(),
           if (m.hist != null) ..._stability(context, m.hist!),
+          if (m.usage != null) _usage(context, m.usage!),
           _activity(context),
         ],
       );
@@ -168,6 +169,27 @@ class Overview extends StatelessWidget {
             ),
         ]),
     ];
+  }
+
+  Widget _usage(BuildContext context, Map<String, dynamic> u) {
+    final t = Theme.of(context);
+    final days = (u['days'] as List).cast<String>(), daily = (u['daily'] as List).cast<num>();
+    final projects = (u['projects'] as List).cast<Map>();
+    return Section(
+      title: 'Token use · last ${days.length} days',
+      subtitle: '${tok(u['used'] as num)} new, ${tok(u['cached'] as num)} read from the cache',
+      children: [
+        Padding(padding: const EdgeInsets.fromLTRB(14, 14, 14, 10), child: DayBars(days, daily)),
+        for (final p in projects.take(6))
+          ListTile(
+            leading: const Icon(Icons.folder_outlined),
+            title: Text(p['name'].toString()),
+            subtitle: Text('${tok(p['cached'] as num)} more read from the cache'),
+            trailing: Text(tok(p['used'] as num),
+                style: t.textTheme.titleSmall!.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+          ),
+      ],
+    );
   }
 
   Widget _activity(BuildContext context) => Section(

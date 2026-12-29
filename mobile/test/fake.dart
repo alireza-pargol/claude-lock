@@ -2,6 +2,7 @@
 import 'dart:convert';
 
 import 'package:claude_lock/api.dart';
+import 'package:claude_lock/background.dart';
 import 'package:claude_lock/phone_checks.dart';
 
 final computer = Computer(
@@ -62,6 +63,12 @@ class FakeApi extends Api {
           '{"id":3,"name":"Paris","group":"Main","proto":"VLESS","server":"203.0.113.8","current":false},'
           '{"id":4,"name":"Oslo","group":"Spare","proto":"Trojan","server":"203.0.113.10","current":false}]');
     }
+    if (path == '/v1/usage') {
+      if (st['connect'] == null) throw ApiError('unknown path', code: 404);
+      return jsonDecode('{"days":["2026-12-23","2026-12-24","2026-12-25","2026-12-26","2026-12-27","2026-12-28","2026-12-29"],'
+          '"daily":[0,120000,0,645000,4600000,5200000,2100000],"used":12665000,"cached":244500000,"projects":['
+          '{"name":"shop","used":8100000,"cached":184000000},{"name":"api","used":4565000,"cached":60500000}]}');
+    }
     if (path == '/v1/devices') return jsonDecode('[{"id":"dev1","name":"My phone","last_seen":1},{"id":"dev2","name":"Old phone","last_seen":0}]');
     if (path.startsWith('/v1/events')) {
       return jsonDecode(jsonEncode([for (var i = 0; i < 12; i++) {'t': _now - i * 700, 'kind': i.isEven ? 'up' : 'down', 'msg': 'Event $i'}]));
@@ -106,4 +113,19 @@ class FakeChecks extends PhoneChecks {
   Future<bool> vpnOn() async => vpn;
   @override
   Future<Leak> leak() async => result;
+}
+
+class FakeBackground extends Background {
+  bool on = false, refuse = false;
+  final List<String> opened = [];
+  @override
+  Future<Map<String, bool>> state() async => {'watching': on, 'notifications': !refuse, 'battery': false, 'widget': true, 'tile': true};
+  @override
+  Future<Map<String, bool>> watch(bool want) async {
+    on = want && !refuse;
+    return state();
+  }
+
+  @override
+  Future<void> open(String what) async => opened.add(what);
 }

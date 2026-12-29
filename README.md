@@ -231,11 +231,11 @@ Everything the desktop app does, from your phone, and a check of your **phone's 
 
 | Tab | What it does |
 |---|---|
-| **Overview** | the state, approvals waiting, a checkup of every part with a repair button next to what is broken, network, stability, activity |
+| **Overview** | the state, approvals waiting, a checkup of every part with a repair button next to what is broken, network, stability, token use, activity |
 | **Sessions** | freeze, unfreeze, kill, resume: one or all |
 | **Control** | the lock, Wi-Fi / LAN only, kill-switch, profile, sync and restart of Throne, what happens on a drop, backup profiles, token saver, learning and its rules, Telegram, paired phones |
 | **This phone** | a guide to lock the phone itself, with a check for every step |
-| **More** | computers, a connection check, updates |
+| **More** | computers, a connection check, what happens while the app is closed, updates |
 
 Three things stay on the computer: turning phone access on, pairing a phone, and Telegram's proxy and
 forward command (a command that runs on your computer is never set from a phone).
@@ -263,6 +263,23 @@ hash on the computer, in the Keystore / Keychain on the phone), and *Phone* list
 phones with *Remove*. At home both just need the same network (the computer on your phone's
 hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. Actions that need
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
+
+### While the app is closed (Android)
+
+*More → While the app is closed*:
+
+- **Watch in the background**: a notification when the route drops or comes back, when Claude leaves from the
+  wrong country, and when a resumed session waits for your approval, with **Approve** and **Deny** in the
+  notification (a locked phone asks to be unlocked first). The phone keeps one question open at the
+  computer, which answers when something happens, so nothing is polled and no push service is
+  involved. Android shows a quiet permanent notification for it. Allow *unrestricted* battery use, or Android
+  may delay the alerts while the phone sleeps.
+- **Home screen widget** and **Quick Settings button**: the state of the lock, and *Connect* when it is needed.
+  Both show the computer that is open in the app.
+
+The computer must run 1.5.0 or later for the alerts. For all this the pairing is stored a second time on the phone,
+encrypted with a key in the Android Keystore. The phone must be able to reach the computer (same network, or
+Tailscale); when it cannot, the widget says so and the app tries again by itself.
 
 ### This phone
 
@@ -297,7 +314,7 @@ Your own bot — it stays yours for anything else you build on it.
 
 - **Alerts**: drops, freezes, kills, resumes, failovers, exit-country warnings.
 - **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`, `/cl thaw`,
-  `/cl kill`, `/cl exit`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`,
+  `/cl kill`, `/cl exit`, `/cl usage`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`,
   `/cl tokens [on|off|<mode>]`.
   Only your chat ids get answers.
 - The token lives in `~/.config/claude-lock/telegram.env` (mode 0600), never in `config.toml`.
@@ -475,6 +492,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux
 cd mobile && flutter test
+cd android && ./gradlew :app:testDebugUnitTest      # the Android background parts (after a first `flutter build apk`)
 ```
 
 On Windows, `tests/test_windows.py` does the same with a made-up database. Freezing, killing, cancel,
