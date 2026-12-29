@@ -112,6 +112,7 @@ every 4 s. The app shows, refreshed every 3 s and never cached:
 | **Wi-Fi / LAN / Throne** | the links, which one is the default route, Throne running |
 | **Claude sessions** | every session in detail (see section 5) |
 | **Stability** | uptime per hour for 24 h, median and p95 latency, drops, uptime per profile |
+| **Token use** | tokens per day for a week, and per project. Counted from Claude Code's own transcripts on this computer: new input, cache writes and output; what was read from the cache is shown apart because it costs about a tenth |
 | **Activity** | everything that happened: drops, freezes, resumes, switches, phone actions |
 
 **Actions never lock the window.** Switching a profile or a lock runs as its own background
@@ -119,6 +120,13 @@ process; the switch shows your choice at once, the bar at the top shows progress
 button. Changed your mind? Flip the switch back: the newer action replaces the running one. A
 cancelled action always starts Throne again if it had stopped it. Closing the window does not cut
 an action short.
+
+**The icon beside the clock** is a shield in the color of the state (green with a tick, red with a cross,
+yellow with a dash) with *Connect*, *Freeze Claude*, *Open* and *Quit* in its menu. Closing the window keeps
+the app there; *Quit* or `Ctrl+Q` ends it. The watchdog runs either way. KDE, Xfce, Cinnamon and Ubuntu show
+such icons by themselves, plain GNOME needs the
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/); without
+it, closing the window closes the app. *Protection → Icon beside the clock* turns it off.
 
 ## 4. What happens when the route drops
 
@@ -320,6 +328,7 @@ claude-lock kill [PID]             kill all Claude sessions (or one); they stay 
 claude-lock resume [ID|all]        reopen an interrupted session and tell Claude to continue
 claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
 claude-lock failover [ID…|auto|off]  backup profiles (--after SECONDS)
+claude-lock usage [-d 7] [--json]  tokens per day and per project
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
@@ -361,6 +370,7 @@ defaults; most of them can be changed in the app.
 | `exit_check_every` | `300` | seconds between exit checks |
 | `freeze_on_bad_exit` | `true` | treat a blocked exit country like a drop |
 | `auto_connect` | `true` | start Throne when it is not running, while the lock is on |
+| `tray` | `true` | the icon beside the clock; closing the window keeps the app there |
 | `daily_report`, `daily_report_hour` | `false`, `21` | one summary a day, at this hour |
 | `kill_switch` | `true` | load the nftables kill-switch with the lock |
 | `api_enabled`, `api_port` | `false`, `8743` | phone access |

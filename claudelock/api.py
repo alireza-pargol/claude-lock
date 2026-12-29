@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, config, files, system
+from . import __version__, config, files, system, usage
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -326,6 +326,9 @@ def make_handler(ctl, fails: _Fails):
                         "median_ms": ms[len(ms) // 2] if ms else None,
                         "p95_ms": ms[min(len(ms) - 1, int(len(ms) * .95))] if ms else None,
                         "drops": sum(1 for e in events(500) if e["kind"] == "down" and time.time() - e["t"] < hours * 3600)})
+                if u.path == "/v1/usage":
+                    r = usage.report(int(q.get("days", ["7"])[0]))
+                    return self._send(200, {**r, "projects": [{k: v for k, v in x.items() if k != "path"} for x in r["projects"][:20]]})
                 if u.path == "/v1/profiles":
                     cur = ctl.pinned_id()
                     return self._send(200, [{"id": p.id, "name": p.name, "group": p.group, "proto": p.proto,

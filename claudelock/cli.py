@@ -259,6 +259,9 @@ def main(argv=None) -> None:
     sub.add_parser("exit", help="check now which IP and country Claude comes out of")
     hi = sub.add_parser("history", help="uptime and latency per hour and per profile")
     hi.add_argument("-H", "--hours", type=int, default=24)
+    us = sub.add_parser("usage", help="tokens per day and per project, from Claude Code's own transcripts")
+    us.add_argument("-d", "--days", type=int, default=7, help="1 to 31")
+    us.add_argument("--json", action="store_true")
     fo = sub.add_parser("failover", help="backup profiles to try when the pinned one stays down")
     fo.add_argument("profiles", nargs="*", help="profile ids or names, in order; 'auto' picks the fastest, 'off' clears the list")
     fo.add_argument("--after", type=int, help="seconds down before switching")
@@ -371,6 +374,20 @@ def main(argv=None) -> None:
                          daily_report_hour=c.cfg.daily_report_hour if a.hour is None else a.hour)
         p(c.send_report() if a.action == "send" else c.report_text())
         p(f"[dim]Daily report: {f'every day at {c.cfg.daily_report_hour}:00' if c.cfg.daily_report else 'off'}[/]")
+    elif a.cmd == "usage":
+        from rich.markup import escape
+
+        from . import usage
+        u = usage.report(a.days)
+        if a.json:
+            print(json.dumps(u, indent=2, ensure_ascii=False))
+        else:
+            p(usage.summary(u))
+            hi = max(u["daily"], default=0) or 1
+            for d, v in zip(u["days"], u["daily"]):
+                p(f"  {usage.day_name(d):<11}[blue]{'█' * round(30 * v / hi):<30}[/] {usage.short(v):>7}")
+            for x in u["projects"]:
+                p(f"  {usage.short(x['used']):>7}  {escape(x['name'])}  [dim]{escape(x['path'])}[/]")
     elif a.cmd == "off":
         run_action(c.lock_off)
     elif a.cmd in ("wifi", "lan"):

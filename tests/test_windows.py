@@ -931,6 +931,23 @@ def desktop_app():
             app.sendEvent(row, QMouseEvent(t, QPointF(20, 20), row.mapToGlobal(QPointF(20, 20)), Qt.MouseButton.LeftButton,
                                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
     ok(not ops, "showing a state starts no action")
+    w._show_usage({"days": ["2026-12-28", "2026-12-29"], "daily": [0, 1500], "used": 1500, "cached": 9,
+                   "projects": [{"name": "<b>shop</b>", "path": "C:\\shop", "used": 1500, "cached": 9, "daily": [0, 1500]}]})
+    ok(w.usage_rows[0].title.text() == "<b>shop</b>" and "2k new tokens" in w.g_usage.desc.text(), "token use per project")
+    w._show_usage({"error": "x"})
+    w.sw_tray.sw.click()
+    ok(pressed("set_option", tray=False) and w.tray is None, "the icon beside the clock can be switched off")
+    if gui_win.QSystemTrayIcon.isSystemTrayAvailable():
+        w.on_tray(True)
+        ops.clear()
+        ok([a.text() for a in w.tray_items.actions() if a.isEnabled() and a.text()][-2:] == ["Open Claude Lock", "Quit"], "its menu")
+        w.close()
+        ok(not w.isVisible(), "closing the window leaves the icon")
+        w.tray_pick("open")
+        ok(w.isVisible(), "which opens it again")
+        w.on_tray(False)
+        ops.clear()
+    w.ctl.cfg.tray = False
     ok(w.hero.go.isVisibleTo(w) and w.hero.go.text() == "Connect", "not locked: the big button shows")
     w.hero.go.click()
     ok(pressed("lock_on"), "Connect")

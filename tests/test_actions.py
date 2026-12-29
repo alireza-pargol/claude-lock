@@ -403,6 +403,55 @@ inf = sessions.transcript_info(transcript("f", {"type": "ai-title", "aiTitle": "
                                           A("end_turn", "m1"), A("end_turn", "m2")))
 ok(inf["title"] == "Refactor" and inf["last_prompt"] == "fix it" and inf["tokens_out"] == 10, "title, last prompt, tokens (deduped)")
 
+print("tokens per project and day")
+from claudelock import usage  # noqa: E402
+
+noon = __import__("datetime").datetime(2026, 12, 29, 12).timestamp()
+up = TMP / "usage"
+(up / "-shop" / "s1" / "subagents").mkdir(parents=True)
+(up / "-docs").mkdir()
+
+
+def said(mid, days_ago, cwd="/work/shop", **u):
+    t = __import__("datetime").datetime.fromtimestamp(noon - days_ago * 86400, __import__("datetime").timezone.utc)
+    return json.dumps({"type": "assistant", "timestamp": t.isoformat().replace("+00:00", "Z"), "cwd": cwd, "message": {"id": mid, "usage": u}}) + "\n"
+
+
+shop = up / "-shop" / "s1.jsonl"
+shop.write_text(said("a", 1, input_tokens=100, output_tokens=1) + said("a", 1, input_tokens=100, output_tokens=50, cache_read_input_tokens=9000)
+                + "{broken \"usage\" \"assistant\"\n" + said("b", 40, input_tokens=7_000_000))
+(up / "-shop" / "s1" / "subagents" / "x.jsonl").write_text(said("c", 0, "/work/shop/api", cache_creation_input_tokens=30))
+(up / "-docs" / "s2.jsonl").write_text(said("d", 0, "C:\\work\\docs", output_tokens=20))
+for f in up.rglob("*.jsonl"):
+    os.utime(f, (noon, noon))
+u = usage.report(7, up, noon)
+ok([(p["name"], p["used"], p["cached"]) for p in u["projects"]] == [("shop", 180, 9000), ("docs", 20, 0)],
+   "one answer in several lines counts once; sub-agents belong to their project; cache reads apart")
+ok(u["days"][-1] == "2026-12-29" and u["daily"] == [0, 0, 0, 0, 0, 150, 50] and u["used"] == 200, "per day, older days left out")
+with shop.open("a") as f:
+    f.write(said("e", 0, output_tokens=5) + said("f", 0, output_tokens=900)[:-1])
+os.utime(shop, (noon, noon))
+ok(usage.report(7, up, noon)["used"] == 205, "only what was added is read, and not a line still being written")
+with shop.open("a") as f:
+    f.write("\n")
+os.utime(shop, (noon, noon))
+ok(usage.report(7, up, noon)["used"] == 1105, "that line counts once it is whole")
+shop.unlink()
+ok(usage.report(7, up, noon)["used"] == 50, "a deleted transcript is gone from the count")
+ok("shop" in usage.text(u) and "Tue 29 Dec: 50" in usage.text(u) and usage.short(1_250_000) == "1.2M", "as text, for Telegram")
+ok("not used" in usage.summary(usage.report(3, TMP / "nothing", noon)), "no transcripts at all: says so")
+
+print("the icon beside the clock")
+snap = core.Snapshot(throne_installed=True, throne_running=True, port_open=True, profile=throne.Profile(7, "Oslo", "vless", "", "h", 1),
+                     proxy=system.ProxyCheck(True, 90.0, 404))
+keys = lambda *a: [k for k, _t in core.tray_menu(*a)[2] if k]  # noqa: E731
+ok(keys(None) == ["open", "quit"], "before the first status")
+ok(keys(snap) == ["connect", "open", "quit"] and core.tray_menu(snap)[0] == snap.health[0], "not locked: Connect")
+ok(keys(snap, True) == ["open", "quit"], "not while it connects")
+snap.rule = snap.hosts = snap.env = snap.watchdog_active = True
+snap.sessions = [sessions.Session(1, "s", "/w", "", "x", "cli", "busy")]
+ok(keys(snap) == ["freeze", "open", "quit"] and core.tray_menu(snap)[0] == "ok", "locked and live: Freeze instead")
+
 print("orphans: a session that died while busy")
 (sessions.SESSIONS_DIR / "999999.json").write_text(json.dumps(
     {"pid": 999999, "sessionId": "b", "cwd": "/work", "status": "busy", "updatedAt": __import__("time").time() * 1000}))
@@ -629,6 +678,8 @@ _, code, hist = call("GET", "/v1/history", q["t"])
 ok(code == 200 and len(hist["hourly"]) == 24, "history served")
 fake_pids[:] = [7777, 8888]
 calls[:] = [x for x in calls if x[0] != "signal"]
+_, code, u = call("GET", "/v1/usage?days=3", q["t"])
+ok(code == 200 and len(u["days"]) == len(u["daily"]) == 3 and all("path" not in x for x in u["projects"]), "token use, without the folders' full paths")
 _, code, r = call("POST", "/v1/actions/kill", q["t"], {})
 ok(code == 400 and not any(x[0] == "signal" for x in calls), "an empty kill is refused, nothing is killed")
 _, code, r = call("POST", "/v1/actions/lock", q["t"], {})

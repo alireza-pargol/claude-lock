@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,9 +163,10 @@ class Throne:
     def backup(self, tag: str, state_dir: Path) -> None:
         state_dir.mkdir(parents=True, exist_ok=True)
         dst = state_dir / f"throne.db.before-{tag}-{int(time.time())}"
-        with self._ro() as src, sqlite3.connect(dst) as d:
+        with self._ro() as src, closing(sqlite3.connect(dst)) as d:       # closed: or its -wal file stays for a moment
             src.backup(d)
-        olds = sorted(state_dir.glob("throne.db.before-*"), key=lambda p: p.stat().st_mtime)
+        olds = sorted((p for p in state_dir.glob("throne.db.before-*") if p.name[-1].isdigit()),
+                      key=lambda p: int(p.name.rsplit("-", 1)[1]))
         for p in olds[:-15]:      # keep the newest 15
             p.unlink(missing_ok=True)
 

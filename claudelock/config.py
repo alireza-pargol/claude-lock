@@ -43,6 +43,7 @@ class Config:
     # start Throne and connect by itself: when the app opens and when Throne is not running, while the lock is on
     auto_connect: bool = True
     # one summary a day (notification, and Telegram when alerts are on), at this hour of local time
+    tray: bool = True                         # icon beside the clock; closing the window keeps the app there
     daily_report: bool = False
     daily_report_hour: int = 21
 

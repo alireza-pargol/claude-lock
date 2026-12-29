@@ -19,12 +19,13 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import sessions  # noqa: E402
-from .core import Controller, Snapshot, events  # noqa: E402
+from . import sessions, system, usage  # noqa: E402
+from .core import Controller, Snapshot, events, tray_menu  # noqa: E402
 from .system import OpError  # noqa: E402
 
 APP_ID = "io.github.alirezapargol.ClaudeLock"
 POLL = 3  # seconds
+POLL_HIDDEN = 15  # with the window closed and only the icon showing
 
 
 def _code_stamp() -> float:
@@ -286,6 +287,45 @@ class UptimeChart(Gtk.DrawingArea):
         return True
 
 
+class DayBars(Gtk.DrawingArea):
+    """Tokens per day, one bar each. Everything a bar says is in its tooltip too."""
+
+    def __init__(self):
+        super().__init__(content_height=92, hexpand=True, has_tooltip=True)
+        self.days: list[str] = []
+        self.values: list[int] = []
+        self.set_draw_func(self._draw)
+        self.connect("query-tooltip", self._tip)
+
+    def set(self, days: list[str], values: list[int]) -> None:
+        self.days, self.values = days, values
+        self.queue_draw()
+
+    def _draw(self, _a, cr, w, h):
+        fg = self.get_color()
+        top, base = 6, h - 2
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.08)
+        for y in (top, (top + base) / 2):
+            cr.rectangle(0, y, w, 1)
+        cr.fill()
+        if not self.values:
+            return
+        slot, hi = w / len(self.values), max(max(self.values), 1)
+        bw = min(28, slot - 8)
+        for i, v in enumerate(self.values):
+            bh = max(3, (base - top) * v / hi)
+            cr.set_source_rgba(*((0.21, 0.52, 0.89, 1) if v else (fg.red, fg.green, fg.blue, 0.10)))
+            UptimeChart._rr(cr, slot * i + (slot - bw) / 2, base - bh, bw, bh, 4)
+            cr.fill()
+
+    def _tip(self, _w, x, _y, _kb, tip):
+        if not self.values:
+            return False
+        i = min(len(self.values) - 1, max(0, int(x * len(self.values) // max(1, self.get_width()))))
+        tip.set_text(f"{usage.day_name(self.days[i])}  ·  {usage.short(self.values[i])} tokens")
+        return True
+
+
 def stat_tile(label: str) -> tuple[Gtk.Widget, Gtk.Label]:
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
     box.add_css_class("card")
@@ -378,6 +418,8 @@ class Window(Adw.ApplicationWindow):
         self.opened = False            # the first status was seen
         self.watching = False
         self.last_poll = 0.0
+        self.tray = None
+        self.leaving = False
 
         self.toasts = Adw.ToastOverlay()
         tv = Adw.ToolbarView()
@@ -422,6 +464,7 @@ class Window(Adw.ApplicationWindow):
         page.append(self.build_tokens())
         page.append(self.build_learn())
         page.append(self.build_stability())
+        page.append(self.build_usage())
         page.append(self.build_phone())
         page.append(self.build_telegram())
         page.append(self.build_activity())
@@ -436,6 +479,9 @@ class Window(Adw.ApplicationWindow):
         self.set_content(self.toasts)
 
         self.code_stamp = _code_stamp()
+        self.connect("close-request", self._closing)
+        self.connect("notify::visible", lambda *_: self.poll_now())
+        self.set_tray()
         self.poll_now()
         GLib.timeout_add_seconds(POLL, self._tick)
         GLib.timeout_add_seconds(1, self._clock)
@@ -497,6 +543,11 @@ class Window(Adw.ApplicationWindow):
         self.sw_auto.add_prefix(Gtk.Image(icon_name="media-playback-start-symbolic"))
         self.sw_auto.connect("notify::active", lambda sw, _p: self.set_opt(auto_connect=sw.get_active()))
         g.add(self.sw_auto)
+        self.sw_tray = Adw.SwitchRow(title="Icon beside the clock",
+                                     subtitle="Colored by state, with Connect. Closing the window keeps the app there")
+        self.sw_tray.add_prefix(Gtk.Image(icon_name="view-pin-symbolic"))
+        self.sw_tray.connect("notify::active", lambda sw, _p: self.on_tray(sw.get_active()))
+        g.add(self.sw_tray)
         return g
 
     def build_sessions(self) -> Gtk.Widget:
@@ -756,6 +807,60 @@ class Window(Adw.ApplicationWindow):
         self.stab_at = 0.0
         return outer
 
+    def build_usage(self) -> Gtk.Widget:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.g_usage = Adw.PreferencesGroup(title="Token use", description="Counting…")
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.add_css_class("card")
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                       margin_top=12, margin_bottom=10, margin_start=14, margin_end=14)
+        self.day_bars = DayBars()
+        body.append(self.day_bars)
+        self.day_axis = Gtk.Box(homogeneous=True)
+        body.append(self.day_axis)
+        card.append(body)
+        self.g_usage.add(card)
+        outer.append(self.g_usage)
+        self.g_projects = Adw.PreferencesGroup(visible=False)
+        outer.append(self.g_projects)
+        self.usage_rows: list = []
+        self.usage_at, self.usage_shown = 0.0, None
+        return outer
+
+    def _load_usage(self):
+        try:
+            u = usage.report()
+        except Exception as e:
+            u = {"error": str(e)}
+        GLib.idle_add(self._show_usage, u)
+
+    def _show_usage(self, u):
+        if u == self.usage_shown:
+            return False
+        self.usage_shown = u
+        self.g_usage.set_description(GLib.markup_escape_text(usage.summary(u)))
+        if "error" in u:
+            return False
+        self.day_bars.set(u["days"], u["daily"])
+        while (c := self.day_axis.get_first_child()) is not None:
+            self.day_axis.remove(c)
+        for d in u["days"]:
+            lb = Gtk.Label(label=usage.day_name(d, brief=True))
+            lb.add_css_class("axis")
+            self.day_axis.append(lb)
+        for r in self.usage_rows:
+            self.g_projects.remove(r)
+        self.usage_rows = []
+        self.g_projects.set_visible(bool(u["projects"]))
+        for x in u["projects"][:6]:
+            r = Adw.ActionRow(title=GLib.markup_escape_text(x["name"]), tooltip_text=x["path"],
+                              subtitle=f"{usage.short(x['cached'])} more read from the cache")
+            r.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
+            r.add_suffix(badge(usage.short(x["used"]), "blue"))
+            self.g_projects.add(r)
+            self.usage_rows.append(r)
+        return False
+
     def build_phone(self) -> Gtk.Widget:
         self.g_phone = Adw.PreferencesGroup(title="Phone",
                                             description="Watch and control this lock from the Claude Lock app on your "
@@ -965,14 +1070,73 @@ class Window(Adw.ApplicationWindow):
 
     # ---------- polling ----------
     def poll_now(self):
+        self.last_poll = time.time()
         threading.Thread(target=self._poll, daemon=True).start()
+
+    # ---------- the icon beside the clock ----------
+    def set_tray(self):
+        want = self.ctl.cfg.tray and not os.environ.get("CLAUDE_LOCK_SHOT")
+        if want and not self.tray:
+            try:
+                from .tray import Tray
+                self.tray = Tray(self.front, self.tray_pick, self._tray_shown)
+            except Exception as e:                  # no session bus, no pycairo: a window like any other
+                print(f"no icon beside the clock: {e}", file=sys.stderr)
+        elif not want and self.tray:
+            self.tray.close()
+            self.tray = None
+        self.render_tray()
+
+    def render_tray(self):
+        if self.tray:
+            self.tray.set(*tray_menu(self.snap, bool(self.intent.get("lock"))))
+
+    def _tray_shown(self, on: bool):
+        if not on and not self.get_visible():       # nothing left to click on: do not become invisible
+            self.present()
+
+    def front(self):
+        self.present()
+
+    def tray_pick(self, key: str):
+        if key == "connect":
+            if self.snap and not self.snap.profile:  # it asks which profile: that needs the window
+                self.front()
+            self.connect_now()
+        elif key == "freeze":
+            self.toggle_freeze()
+        elif key == "open":
+            self.front()
+        elif key == "quit":
+            self.leave()
+
+    def leave(self):
+        self.leaving = True
+        self.close()
+
+    def _closing(self, *_):
+        if self.leaving or not (self.tray and self.tray.shown):
+            if self.tray:
+                self.tray.close()
+                self.tray = None
+            return False
+        self.set_visible(False)
+        hint = config.STATE_DIR / "tray-hint"
+        if not hint.exists():
+            hint.parent.mkdir(parents=True, exist_ok=True)
+            hint.touch()
+            system.notify("Claude Lock is still here", "Its icon is beside the clock: Quit is in its menu. "
+                          "Protection → Icon beside the clock turns this off.", urgent=False)
+        return True
 
     def _tick(self):
         if _code_stamp() != self.code_stamp and not self.pending:
             # Claude Lock was updated under us: an old window would misread what the new code does
             # (e.g. a cgroup-frozen session shown as working). Start again on the new code.
+            os.environ["CLAUDE_LOCK_HIDDEN"] = "" if self.get_visible() else "1"
             os.execv(sys.executable, [sys.executable, *sys.argv])
-        self.poll_now()
+        if self.get_visible() or self.pending or time.time() - self.last_poll > POLL_HIDDEN:
+            self.poll_now()
         return True
 
     def refresh_sessions(self):
@@ -1012,7 +1176,8 @@ class Window(Adw.ApplicationWindow):
     def _clock(self):
         if self.snap:
             self.wtitle.set_subtitle(f"Updated {ago(self.snap.at)}")
-        self.refresh_sessions()
+        if self.get_visible():
+            self.refresh_sessions()
         return True
 
     # ---------- rendering ----------
@@ -1023,6 +1188,7 @@ class Window(Adw.ApplicationWindow):
             self._render(s)
         finally:
             self.updating = False
+        self.render_tray()
         return False
 
     def _render(self, s: Snapshot):
@@ -1103,6 +1269,7 @@ class Window(Adw.ApplicationWindow):
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
         self.sw_auto.set_active(cfg.auto_connect)
+        self.sw_tray.set_active(cfg.tray)
         self.sw_report.set_active(cfg.daily_report)
         self.sw_report.set_subtitle(f"Uptime, drops and latency every day at {cfg.daily_report_hour}:00, here and in Telegram")
         self.render_tokens(s)
@@ -1192,6 +1359,9 @@ class Window(Adw.ApplicationWindow):
         if time.time() - self.stab_at > 60:
             self.stab_at = time.time()
             threading.Thread(target=self._load_stability, daemon=True).start()
+        if time.time() - self.usage_at > 60:
+            self.usage_at = time.time()
+            threading.Thread(target=self._load_usage, daemon=True).start()
 
         # activity
         for r in self.activity_rows:
@@ -1204,7 +1374,8 @@ class Window(Adw.ApplicationWindow):
                  "prompt": "dialog-question-symbolic",
                  "lock": "system-lock-screen-symbolic", "unlock": "changes-allow-symbolic",
                  "wifi": "network-wireless-symbolic", "profile": "network-vpn-symbolic",
-                 "sync": "emblem-synchronizing-symbolic", "throne": "view-refresh-symbolic"}
+                 "sync": "emblem-synchronizing-symbolic", "throne": "view-refresh-symbolic",
+                 "report": "x-office-calendar-symbolic"}
         evs = events(8)
         if not evs:
             r = Adw.ActionRow(title="Nothing yet", subtitle="Actions and watchdog alerts show up here")
@@ -1659,6 +1830,11 @@ class Window(Adw.ApplicationWindow):
             self.render(self.snap)
         self.act(self.ctl.set_option, **kw)
 
+    def on_tray(self, on: bool):
+        if not self.updating:
+            self.set_opt(tray=on)
+            self.set_tray()
+
     def on_drop_mode(self, row, _p):
         self.set_opt(on_drop="kill" if row.get_selected() == 1 else "freeze")
 
@@ -1751,20 +1927,23 @@ class App(Adw.Application):
         self.connect("activate", self.on_activate)
 
     def on_activate(self, app):
-        win = self.get_active_window()
+        win = self.get_active_window() or next(iter(self.get_windows()), None)
         if not win:
             prov = Gtk.CssProvider()
             prov.load_from_string(CSS)
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             win = Window(self)
-            for key, cb in (("<primary>r", lambda *_: win.poll_now()), ("<primary>q", lambda *_: self.quit()),
+            for key, cb in (("<primary>r", lambda *_: win.poll_now()), ("<primary>q", lambda *_: win.leave()),
                             ("<primary>w", lambda *_: win.close())):
                 sc = Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string(key),
                                   action=Gtk.CallbackAction.new(lambda *a, f=cb: (f(), True)[1]))
                 ctrl = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
                 ctrl.add_shortcut(sc)
                 win.add_controller(ctrl)
+            if os.environ.pop("CLAUDE_LOCK_HIDDEN", ""):   # started again on new code, with only its icon showing
+                GLib.timeout_add_seconds(3, lambda: win._tray_shown(bool(win.tray and win.tray.shown)))
+                return
         win.present()
         shot = os.environ.get("CLAUDE_LOCK_SHOT")      # dev aid: save the window as PNG, then quit
         if shot:

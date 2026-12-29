@@ -6,12 +6,14 @@ import time
 from collections import deque
 
 from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 HERO = {"ok": ("#1a7f4b", "#2ec27e"), "bad": ("#a51d2d", "#e66100"), "warn": ("#b5651d", "#e5a50a"),
         "busy": ("#1a5fb4", "#3584e4"), "off": ("#3d3846", "#5e5c64")}
+from . import usage
+
 DOTS = {"ok": "#2ec27e", "bad": "#e01b24", "warn": "#e5a50a", "busy": "#3584e4"}
 
 # Segoe Fluent Icons (Windows 11) and Segoe MDL2 Assets (Windows 10) share these code points
@@ -24,7 +26,7 @@ I = {"lock": "\ue72e", "unlock": "\ue785", "wifi": "\ue701", "lan": "\ue839", "s
 EVENT_ICON = {"down": "error", "kill": "stop", "up": "check", "freeze": "pause", "resume": "play", "failover": "vpn",
               "exit": "pin", "link": "lan", "telegram": "send", "phone": "phone", "prompt": "question", "lock": "lock",
               "unlock": "unlock", "wifi": "wifi", "profile": "vpn", "sync": "sync", "throne": "refresh",
-              "tokens": "tokens", "learn": "learn"}
+              "tokens": "tokens", "learn": "learn", "report": "gauge"}
 
 LIGHT = dict(bg="#f6f5f4", card="#ffffff", line="#e4e2e0", text="#26262b", dim="#6a686e", hover="#f0eeec", field="#f3f2f1",
              accent="#1c71d8", track="#c0bdba", green="#1d7f4c", amber="#8a6000", red="#c01c28", blue="#1c71d8",
@@ -520,6 +522,70 @@ class UptimeChart(QWidget):
                               f"{t}  ·  {100 * b['up']:.2f}% up" + (f"  ·  {round(b['ms'])} ms" if b.get("ms") else ""), self)
             return True
         return super().event(e)
+
+
+class DayBars(QWidget):
+    """Tokens per day, one bar each. Everything a bar says is in its tooltip too."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(92)
+        self.days: list[str] = []
+        self.values: list[int] = []
+
+    def set(self, days: list[str], values: list[int]) -> None:
+        self.days, self.values = days, values
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        top, base = 6, self.height() - 2
+        faint = QColor(C["text"])
+        faint.setAlpha(22)
+        for y in (top, (top + base) / 2):
+            p.fillRect(QRectF(0, y, self.width(), 1), faint)
+        if not self.values:
+            return
+        slot, hi = self.width() / len(self.values), max(max(self.values), 1)
+        bw = min(28, slot - 8)
+        p.setClipRect(QRectF(0, 0, self.width(), base))        # round on top, flat on the base line
+        for i, v in enumerate(self.values):
+            bh = max(3, (base - top) * v / hi)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(slot * i + (slot - bw) / 2, base - bh, bw, bh + 4), 4, 4)
+            p.fillPath(path, QColor("#3584e4") if v else faint)
+
+    def event(self, e):
+        if e.type() == QEvent.Type.ToolTip and self.values:
+            i = min(len(self.values) - 1, max(0, int(e.pos().x() * len(self.values) // max(1, self.width()))))
+            QToolTip.showText(e.globalPos(), f"{usage.day_name(self.days[i])}  ·  {usage.short(self.values[i])} tokens", self)
+            return True
+        return super().event(e)
+
+
+def tray_icon(level: str) -> QIcon:
+    """The shield in the color of the state; a tick, a cross or a dash says the same without color."""
+    icon = QIcon()
+    for size in (16, 20, 24, 32, 48):
+        pix = QPixmap(size, size)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(size / 22, size / 22)
+        shield = QPainterPath(QPointF(11, 0.8))
+        shield.lineTo(20, 4)
+        shield.cubicTo(20.4, 12, 17.6, 18, 11, 21.2)
+        shield.cubicTo(4.4, 18, 1.6, 12, 2, 4)
+        shield.closeSubpath()
+        p.fillPath(shield, QColor(DOTS.get(level, "#77767b")))
+        p.setPen(QPen(QColor("white"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        for line in ([(7, 11), (10, 14), (15, 8)],) if level == "ok" else ([(8, 8), (14, 14)], [(14, 8), (8, 14)]) \
+                if level == "bad" else ([(7.5, 11), (14.5, 11)],):
+            p.drawPolyline([QPointF(*q) for q in line])
+        p.end()
+        icon.addPixmap(pix)
+    return icon
 
 
 def _animations() -> bool:

@@ -126,6 +126,7 @@ def sample(tmp: Path) -> None:
     def load(*a, **k):
         c = real(*a, **k)
         c.claude_settings = str(s)
+        c.auto_connect = c.tray = False              # the rest of the status is this computer's own: leave it alone
         return c
     config.load = load
     now = int(time.time() * 1000)

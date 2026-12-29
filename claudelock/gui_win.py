@@ -16,18 +16,19 @@ from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
-                               QScrollArea, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, sessions, system
+from . import __version__, config, sessions, system, usage
 from .config import CONFIG_FILE, STATE_DIR
-from .core import Controller, Snapshot, _op_busy, events
-from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, Expander, Glyph, Group, Hero, Row, Spin, StatusRow, Stepper,
-                         SwitchRow, UptimeChart, button, icon_button, label, qss)
+from .core import Controller, Snapshot, _op_busy, events, tray_menu
+from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
+                         SwitchRow, UptimeChart, button, icon_button, label, qss, tray_icon)
 from .system import OpError
 from .winproc import popen_detached
 from .winsys import AUMID, SYS32
 
 POLL = 3  # seconds
+POLL_HIDDEN = 15  # with the window closed and only the icon showing
 
 
 def _code_stamp() -> float:
@@ -225,8 +226,14 @@ class Window(QMainWindow):
         self.sessions_busy = False
         self.polling = False
         self.opened = False            # the first status was seen
+        self.last_poll = 0.0
+        self.tray: QSystemTrayIcon | None = None
+        self.tray_view: tuple | None = None
+        self.leaving = False
         self.code_stamp = self.code_seen = _code_stamp()
-        self.phone_at = self.stab_at = 0.0
+        self.phone_at = self.stab_at = self.usage_at = 0.0
+        self.usage_shown: dict | None = None
+        self.usage_rows: list = []
         self.session_key = self.int_key = self.prompt_key = self.fo_key = self.dev_key = self.tg_key = self.ev_key = None
         self.session_rows: list = []
         self.int_rows: list = []
@@ -276,7 +283,8 @@ class Window(QMainWindow):
         pv.setContentsMargins(14, 8, 14, 26)
         pv.setSpacing(22)
         for w in (self.build_hero(), self.build_protection(), self.build_profile(), *self.build_sessions(), self.build_live(),
-                  self.build_smart(), self.build_tokens(), self.build_learn(), *self.build_stability(), self.build_phone(),
+                  self.build_smart(), self.build_tokens(), self.build_learn(), *self.build_stability(), self.build_usage(),
+                  self.build_phone(),
                   self.build_telegram(), self.build_activity()):
             pv.addWidget(w)
         pv.addStretch()
@@ -302,7 +310,7 @@ class Window(QMainWindow):
         self.toast_timer = QTimer(self, singleShot=True)
         self.toast_timer.timeout.connect(self._next_toast)
 
-        for key, fn in (("Ctrl+R", self.poll_now), ("F5", self.poll_now), ("Ctrl+W", self.close), ("Ctrl+Q", self.close)):
+        for key, fn in (("Ctrl+R", self.poll_now), ("F5", self.poll_now), ("Ctrl+W", self.close), ("Ctrl+Q", self.leave)):
             QShortcut(QKeySequence(key), self, activated=fn)
         self.ops = QTimer(self, interval=400)
         self.ops.timeout.connect(self._watch_ops)
@@ -314,6 +322,7 @@ class Window(QMainWindow):
         self.clock.start()
         self.setMinimumSize(420, 400)
         room = self.screen().availableGeometry().height() - 60
+        self.set_tray()
         self.resize(520, int(os.environ.get("CLAUDE_LOCK_SHOT_H", min(860, room))))
         self.poll_now()
 
@@ -337,6 +346,8 @@ class Window(QMainWindow):
         self.sw_ks = g.rows.add(SwitchRow(system.KS_LABEL, "", "shield", self.on_ks))
         self.sw_auto = g.rows.add(SwitchRow("Connect automatically", "Starts Throne when it is not running, while the lock is on",
                                             "play", lambda on: self.set_opt(auto_connect=on)))
+        self.sw_tray = g.rows.add(SwitchRow("Icon beside the clock", "Colored by state, with Connect. Closing the window keeps "
+                                            "the app there", "pin", self.on_tray))
         return g
 
     def build_profile(self) -> QWidget:
@@ -538,6 +549,53 @@ class Window(QMainWindow):
         self.g_profiles.hide()
         return [self.g_stab, self.g_profiles]
 
+    def build_usage(self) -> QWidget:
+        self.g_usage = Group("Token use", "Counting…", card=False)
+        card = QFrame(objectName="card")
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(14, 11, 14, 9)
+        self.day_bars = DayBars()
+        cv.addWidget(self.day_bars)
+        self.day_axis = QHBoxLayout()
+        self.day_axis.setSpacing(0)
+        cv.addLayout(self.day_axis)
+        self.g_usage.v.addWidget(card)
+        self.projects_card = QFrame(objectName="card")
+        self.projects = Rows(self.projects_card)
+        self.projects_card.hide()
+        self.g_usage.v.addWidget(self.projects_card)
+        return self.g_usage
+
+    def _load_usage(self) -> None:
+        try:
+            u = usage.report()
+        except Exception as e:  # noqa: BLE001
+            u = {"error": str(e)}
+        self.later(self._show_usage, u)
+
+    def _show_usage(self, u: dict) -> None:
+        if u == self.usage_shown:
+            return
+        self.usage_shown = u
+        self.g_usage.set_desc(usage.summary(u))
+        if "error" in u:
+            return
+        self.day_bars.set(u["days"], u["daily"])
+        while (it := self.day_axis.takeAt(0)) is not None:
+            it.widget().deleteLater()
+        for d in u["days"]:
+            lb = label(usage.day_name(d, brief=True), "dim")
+            lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.day_axis.addWidget(lb, 1)
+        for r in self.usage_rows:
+            self.projects.drop(r)
+        self.usage_rows = []
+        self.projects_card.setVisible(bool(u["projects"]))
+        for x in u["projects"][:6]:
+            r = Row(x["name"], f"{usage.short(x['cached'])} more read from the cache", "tokens", Badge(usage.short(x["used"])))
+            r.setToolTip(x["path"])
+            self.usage_rows.append(self.projects.add(r))
+
     def build_phone(self) -> QWidget:
         self.g_phone = Group("Phone", "Watch and control this lock from the Claude Lock app on your phone. Direct and "
                                       "encrypted: no cloud, no website.")
@@ -599,6 +657,7 @@ class Window(QMainWindow):
         if self.polling:               # a slow check (proxy down) must not pile up threads
             return
         self.polling = True
+        self.last_poll = time.time()
         threading.Thread(target=self._poll, daemon=True).start()
 
     def _tick(self) -> None:
@@ -609,12 +668,84 @@ class Window(QMainWindow):
         if now and now == before != self.code_stamp and not self.pending:
             self.tick.stop()
             return self.restart()
-        self.poll_now()
+        if self.isVisible() or self.pending or time.time() - self.last_poll > POLL_HIDDEN:
+            self.poll_now()
 
     def restart(self) -> None:
         self.server.close()                            # or the new window would only wake this one up
-        popen_detached([system.python(window=True), "-I", "-m", "claudelock.gui_win"])
+        popen_detached([system.python(window=True), "-I", "-m", "claudelock.gui_win",
+                        *([] if self.isVisible() else ["--hidden"])])
+        self.quit()
+
+    # ---------- the icon beside the clock ----------
+    def set_tray(self) -> None:
+        want = self.ctl.cfg.tray and not os.environ.get("CLAUDE_LOCK_SHOT") and QSystemTrayIcon.isSystemTrayAvailable()
+        if want and not self.tray:
+            self.tray_items = QMenu(self)
+            self.tray = QSystemTrayIcon(self)
+            self.tray.setContextMenu(self.tray_items)
+            self.tray.activated.connect(lambda why: self.front() if why == QSystemTrayIcon.ActivationReason.Trigger else None)
+            self.tray_view = None
+            self.render_tray()
+            self.tray.show()
+        elif not want and self.tray:
+            self.tray.hide()
+            self.tray = None
+
+    def render_tray(self) -> None:
+        view = tray_menu(self.snap, bool(self.intent.get("lock")))
+        if not self.tray or view == self.tray_view or self.tray_items.isVisible():    # an open menu stays as it is
+            return
+        self.tray_view = view
+        level, text, items = view
+        self.tray.setIcon(tray_icon(level))
+        self.tray.setToolTip(f"Claude Lock\n{text}")
+        self.tray_items.clear()
+        for key, words in items:
+            if not key and not words:
+                self.tray_items.addSeparator()
+                continue
+            a = self.tray_items.addAction(words.replace("&", "&&"))
+            a.setEnabled(bool(key))
+            a.triggered.connect(lambda _c=False, k=key: self.tray_pick(k))
+
+    def tray_pick(self, key: str) -> None:
+        if key == "connect":
+            if self.snap and not self.snap.profile:    # it asks which profile: that needs the window
+                self.front()
+            self.connect_now()
+        elif key == "freeze":
+            self.toggle_freeze()
+        elif key == "open":
+            self.front()
+        elif key == "quit":
+            self.leave()
+
+    def on_tray(self, on: bool) -> None:
+        self.set_opt(tray=on)
+        self.set_tray()
+
+    def leave(self) -> None:
+        self.leaving = True
+        self.close()
+
+    def quit(self) -> None:
+        if self.tray:
+            self.tray.hide()                           # or Windows leaves a dead icon there
         QApplication.quit()
+
+    def closeEvent(self, e) -> None:
+        if self.leaving or not self.tray:
+            e.accept()
+            return self.quit()
+        e.ignore()
+        self.hide()
+        hint = STATE_DIR / "tray-hint"
+        if not hint.exists():
+            hint.parent.mkdir(parents=True, exist_ok=True)
+            hint.touch()
+            self.tray.showMessage("Claude Lock is still here", "Its icon is beside the clock: Quit is in its menu. "
+                                  "Protection → Icon beside the clock turns this off.")
 
     def refresh_sessions(self) -> None:
         """Re-read only the sessions (milliseconds, no network) and redraw: freeze, thaw, busy/idle
@@ -654,7 +785,8 @@ class Window(QMainWindow):
     def _clock(self) -> None:
         if self.snap:
             self.wtitle.setText(f"Updated {ago(self.snap.at)}")
-        self.refresh_sessions()
+        if self.isVisible():
+            self.refresh_sessions()
 
     # ---------- rendering ----------
     def render(self, s: Snapshot) -> None:
@@ -676,7 +808,11 @@ class Window(QMainWindow):
         if time.time() - self.stab_at > 60:
             self.stab_at = time.time()
             threading.Thread(target=self._load_stability, daemon=True).start()
+        if time.time() - self.usage_at > 60:
+            self.usage_at = time.time()
+            threading.Thread(target=self._load_usage, daemon=True).start()
         self.render_activity()
+        self.render_tray()
         if s.busy and not self.pending:              # started from another window, the TUI or the phone
             self.show_banner(f"{s.busy.get('msg', 'Working')} (from elsewhere)")
         elif not self.pending:
@@ -741,6 +877,7 @@ class Window(QMainWindow):
         self.g_smart.rows.lines()
         self.sw_resume.set(cfg.auto_resume)
         self.sw_auto.set(cfg.auto_connect)
+        self.sw_tray.set(cfg.tray)
         self.sw_report.set(cfg.daily_report)
         self.sw_report.set_sub(f"Uptime, drops and latency every day at {cfg.daily_report_hour}:00, here and in Telegram")
 
@@ -1330,6 +1467,7 @@ def main() -> None:
     app.setApplicationName("Claude Lock")
     app.setStyle("Fusion")
     app.setWindowIcon(app_icon())
+    app.setQuitOnLastWindowClosed(False)               # the window decides: it may leave its icon behind
     shot = os.environ.get("CLAUDE_LOCK_SHOT")          # dev aid: save the window as PNG, then quit
     name = "claude-lock-gui-" + "".join(c if c.isalnum() else "-" for c in str(STATE_DIR))
     if not shot:                                       # one window: a second start shows the first
@@ -1348,7 +1486,8 @@ def main() -> None:
     if not shot:
         server.listen(name)
         server.newConnection.connect(lambda: (server.nextPendingConnection().deleteLater(), win.front()))
-    win.show()
+    if "--hidden" not in sys.argv or not win.tray:     # started again on new code, with only its icon showing
+        win.show()
     if shot:
         def save():
             if os.environ.get("CLAUDE_LOCK_SHOT_EXPAND"):

@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, learn, sessions, system, telegram, tokens
+from . import config, files, learn, sessions, system, telegram, tokens, usage
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -84,6 +84,21 @@ def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) ->
                 "exit": "🌍", "leak": "🚨", "link": "📶", "prompt": "❓",
                 "report": "📊"}.get(kind, "ℹ️")
         telegram.send_detached(cfg, f"{icon} Claude Lock · {title}\n{body}".strip())
+
+
+def tray_menu(s: Snapshot | None, connecting: bool = False) -> tuple[str, str, list[tuple[str, str]]]:
+    """The icon beside the clock, on both desktops: its level, its words, and its menu as (key, label);
+    no key: only text, neither: a line."""
+    if s is None:
+        level, text, items = "busy", "Checking…", []
+    else:
+        level, title, detail = s.health
+        text = f"{title}: {detail}" if detail else f"{title} · {s.profile.name}" if s.profile else title
+        items = [("", "Connecting…")] if connecting else [("connect", s.connect_label)] if s.connect_label else []
+        if s.sessions:
+            items.append(("freeze", "Unfreeze Claude" if any(x.frozen for x in s.sessions) else "Freeze Claude"))
+    text = text if len(text) <= 100 else text[:99] + "…"
+    return level, text, [("", text), ("", ""), *items, ("open", "Open Claude Lock"), ("", ""), ("quit", "Quit")]
 
 
 def events(n: int = 50) -> list[dict]:
@@ -1059,6 +1074,8 @@ class Controller:
                 return self.thaw_sessions()
             if cmd == "kill":
                 return self.kill_sessions()
+            if cmd == "usage":
+                return usage.text(usage.report())
             if cmd == "exit":
                 d = self.check_exit()
                 return f"Exit: {d.get('country')} {d.get('ip')} via {d.get('colo')}" if d.get("ok") \
