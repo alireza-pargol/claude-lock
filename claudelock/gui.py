@@ -572,7 +572,13 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.b_resume_all = Gtk.Button(label="Resume all", valign=Gtk.Align.CENTER)
         self.b_resume_all.add_css_class("flat")
         self.b_resume_all.connect("clicked", lambda *_: self.act(self.ctl.resume_all))
-        self.g_interrupted.set_header_suffix(self.b_resume_all)
+        self.b_dismiss_all = Gtk.Button(label="Dismiss all", valign=Gtk.Align.CENTER)
+        self.b_dismiss_all.add_css_class("flat")
+        self.b_dismiss_all.connect("clicked", lambda *_: self.confirm_dismiss())
+        both = Gtk.Box(spacing=4)
+        both.append(self.b_dismiss_all)
+        both.append(self.b_resume_all)
+        self.g_interrupted.set_header_suffix(both)
         self.int_rows: list = []
         self.int_key = None
         self.g_prompts = Adw.PreferencesGroup(
@@ -1693,6 +1699,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         ikey = [(d["id"], d.get("killed")) for d in rest]
         self.g_interrupted.set_visible(bool(rest))
         self.b_resume_all.set_visible(len(rest) > 1)
+        self.b_dismiss_all.set_visible(len(rest) > 1)
         if ikey != self.int_key:
             self.int_key = ikey
             for r in self.int_rows:
@@ -1707,6 +1714,11 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
                     r.add_suffix(badge("mid-task", "amber"))
                 if d.get("auto"):
                     r.add_suffix(badge("auto", "blue"))
+                x = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER,
+                               tooltip_text="Dismiss: off this list, the conversation stays")
+                x.add_css_class("flat")
+                x.connect("clicked", lambda _b, sid=d["id"]: self.act(self.ctl.dismiss_session, sid))
+                r.add_suffix(x)
                 b = Gtk.Button(label="Resume", valign=Gtk.Align.CENTER)
                 b.add_css_class("suggested-action")
                 b.connect("clicked", lambda _b, sid=d["id"]: self.act(self.ctl.resume_session, sid))
@@ -2099,6 +2111,15 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         dlg.add_response("kill", "Kill all")
         dlg.set_response_appearance("kill", Adw.ResponseAppearance.DESTRUCTIVE)
         dlg.connect("response", lambda _d, r: r == "kill" and self._kill())
+        dlg.present(self)
+
+    def confirm_dismiss(self):
+        dlg = Adw.AlertDialog(heading="Dismiss all interrupted sessions?",
+                              body="They leave this list and are not resumed by themselves. Their conversations stay in Claude Code.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("dismiss", "Dismiss all")
+        dlg.set_response_appearance("dismiss", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "dismiss" and self.act(self.ctl.dismiss_all))
         dlg.present(self)
 
     def _kill(self):

@@ -1,7 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:claude_lock/api.dart';
 import 'package:claude_lock/asks.dart';
+import 'package:claude_lock/attach.dart';
 import 'package:claude_lock/guard.dart';
 import 'package:claude_lock/markdown.dart';
 import 'package:claude_lock/overview.dart';
@@ -22,6 +25,8 @@ Future<void> settle(WidgetTester t) async {
 }
 
 String did(FakeApi api) => [for (final d in api.done) '${d.$1} ${d.$2}'].join('\n');
+
+class _RealHttp extends HttpOverrides {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -132,6 +137,96 @@ void main() {
     await settle(t);
     expect(api.done.last.$2, {'id': 's1', 'message': '5-abc'});
     expect(find.text('and this'), findsOneWidget, reason: 'back in the box, to change it');
+  });
+
+  Future<void> attach(WidgetTester t, String from) async {
+    await t.tap(find.byTooltip('Attach'));
+    await settle(t);
+    await t.tap(find.text(from));
+    await settle(t);
+  }
+
+  testWidgets('pictures and files: chosen, looked over, sent once', (t) async {
+    Picker.instance = FakePicker();
+    addTearDown(() => Picker.instance = const Picker());
+    final api = await conversation(t);
+    await attach(t, 'Photos');
+    expect(find.text('cart.jpg'), findsOneWidget);
+    expect(find.textContaining('huge.png is too large'), findsOneWidget);
+    await attach(t, 'Files');
+    await shoot(t, 'session-attached');
+    expect(api.uploads, isEmpty, reason: 'nothing leaves the phone before you send it');
+    api.fails = ApiError('No route to desk');
+    await t.tap(find.byTooltip('Send'));
+    await settle(t);
+    expect(find.text('cart.jpg'), findsOneWidget, reason: 'still attached');
+    api.fails = null;
+    await t.tap(find.byTooltip('Send'));
+    await settle(t);
+    expect(api.uploads.map((u) => u.$1), ['cart.jpg', 'یک صورتحساب با نامی خیلی خیلی طولانی.pdf']);
+    expect(api.done.single.$2['text'], '');
+    expect(api.done.single.$2['files'], [for (final u in api.uploads) u.$2]);
+    expect(find.byType(InputChip), findsNothing);
+
+    api.session.push(now: {'queued': [{'id': '5-abc', 'text': '', 'files': [{'id': 'k1k1k1', 'name': 'cart.jpg'}], 'at': 1}]});
+    await settle(t);
+    expect(find.textContaining('📎 cart.jpg'), findsOneWidget);
+    await t.tap(find.byTooltip('Take back'));
+    await settle(t);
+    api.session.push(now: {'queued': <Map>[]});
+    await settle(t);
+    await t.tap(find.byTooltip('Send'));
+    await settle(t);
+    expect(api.done.last.$2['files'], ['k1k1k1']);
+    expect(api.uploads.length, 2, reason: 'it is at the computer already');
+  });
+
+  testWidgets('an older computer takes no files', (t) async {
+    final (m, _) = await open(controlled()..remove('files'));
+    await show(t, StartScreen(m));
+    expect(find.byTooltip('Attach'), findsNothing);
+    expect(find.text('Start'), findsOneWidget);
+  });
+
+  testWidgets('a new session starts with a file', (t) async {
+    Picker.instance = FakePicker();
+    addTearDown(() => Picker.instance = const Picker());
+    final (m, api) = await open(controlled());
+    await show(t, StartScreen(m), height: 1100);
+    await attach(t, 'Files');
+    api.says['session-new'] = {'message': 'Started', 'id': 's1'};
+    await t.tap(find.widgetWithText(FilledButton, 'Start'));
+    await settle(t);
+    expect(api.done.single.$2['files'], [api.uploads.single.$2]);
+  });
+
+  test('a file travels as it is, over the real client', () async {
+    final dir = Directory.systemTemp.createTempSync('claude-lock-up');
+    final key = '${dir.path}/k', cert = '${dir.path}/c';
+    final made = Process.runSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=x', '-keyout', key, '-out', cert]);
+    expect(made.exitCode, 0, reason: '${made.stderr}');
+    final der = Process.runSync('openssl', ['x509', '-in', cert, '-noout', '-fingerprint', '-sha256']).stdout as String;
+    final data = List.generate(300000, (i) => i * 7 % 256);
+    final f = File('${dir.path}/f')..writeAsBytesSync(data);
+    final srv = await HttpServer.bindSecure('127.0.0.1', 0, SecurityContext()..useCertificateChain(cert)..usePrivateKey(key));
+    final got = <int>[];
+    late HttpRequest seen;
+    srv.listen((r) async {
+      seen = r;
+      await r.forEach(got.addAll);
+      r.response.write(jsonEncode({'ok': true}));
+      await r.response.close();
+    });
+    final api = Api(Computer(deviceId: 'd', name: 'desk', hosts: ['127.0.0.1'], port: srv.port, token: 't',
+        fingerprint: der.split('=').last.trim().replaceAll(':', '').toLowerCase()));
+    // the test binding answers every HttpClient with 400
+    await HttpOverrides.runZoned(() => api.upload(f, 'عکس & من.jpg', 'k1k1k1'), createHttpClient: (c) => _RealHttp().createHttpClient(c));
+    expect(got, data);
+    expect(seen.uri.queryParameters, {'name': 'عکس & من.jpg', 'key': 'k1k1k1'});
+    expect(seen.contentLength, data.length);
+    api.close();
+    await srv.close(force: true);
+    dir.deleteSync(recursive: true);
   });
 
   testWidgets('a question is answered inside the conversation', (t) async {
@@ -298,6 +393,25 @@ void main() {
     await settle(t);
     expect(did(api), 'session-new {folder: /home/me/api, text: List the files}');
     expect(find.text('Message Claude'), findsOneWidget, reason: 'and there it is');
+  });
+
+  testWidgets('interrupted sessions: one or all are dismissed', (t) async {
+    final (m, api) = await open(controlled()
+      ..['orphans'] = [{'id': 's8', 'label': 'Crashed one', 'updated': 1}]);
+    await show(t, live(m, SessionsScreen.new), height: 1400);
+    await shoot(t, 'interrupted');
+    await t.tap(find.byTooltip('Dismiss').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Dismiss all'));
+    await t.pumpAndSettle();
+    expect(did(api), 'dismiss {id: s9}', reason: 'all of them: it asks first');
+    await t.tap(find.text('Dismiss'));
+    await t.pumpAndSettle();
+    expect(did(api), 'dismiss {id: s9}\ndismiss {all: true}');
+    final (old, _) = await open(controlled()..remove('dismiss'));
+    await show(t, live(old, SessionsScreen.new), height: 1400);
+    expect(find.byTooltip('Dismiss'), findsNothing, reason: 'an older computer cannot');
+    expect(find.text('Resume'), findsOneWidget);
   });
 
   testWidgets('off at the computer: the list says how to turn it on', (t) async {

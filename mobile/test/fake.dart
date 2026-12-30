@@ -1,8 +1,10 @@
 // A computer that answers like the real API, for the screens.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:claude_lock/api.dart';
+import 'package:claude_lock/attach.dart';
 import 'package:claude_lock/background.dart';
 import 'package:claude_lock/dictate.dart';
 import 'package:claude_lock/guard.dart';
@@ -23,7 +25,7 @@ Map<String, dynamic> status() => jsonDecode(jsonEncode({
       'exit': {'at': _now, 'ok': true, 'ip': '203.0.113.9', 'country': 'DE', 'colo': 'FRA', 'bad': false},
       'prompts': [{'id': 'p1', 'label': 'api server', 'question': 'Run: npm run migrate?'}],
       'interrupted': [{'id': 's9', 'label': 'Write the docs', 'why': 'frozen too long', 'killed': _now - 900}],
-      'orphans': [],
+      'orphans': [], 'dismiss': true,
       'connect': '', 'port_open': true, 'throne_running': true, 'throne_installed': true, 'default_iface': 'enp1s0',
       'links': [
         {'iface': 'enp1s0', 'kind': 'ethernet', 'connected': true, 'ip': '192.168.1.5', 'name': 'home', 'signal': null},
@@ -86,6 +88,7 @@ Map<String, dynamic> approval([String id = 'a1']) => ask(id, 'approval', more: {
 
 /// A computer where session control is on.
 Map<String, dynamic> controlled([List<Map> asks = const []]) => status()
+  ..['files'] = true
   ..['remote'] = {'on': true, 'ready': true, 'asks': asks}
   ..['prompts'] = [
     for (final a in asks)
@@ -316,8 +319,23 @@ class FakeApi extends Api {
     return says[name] ?? {'message': 'Done', if (name == 'telegram-detect') 'chats': [{'id': '77', 'name': 'Me'}]};
   }
 
+  final List<(String, String)> uploads = [];
+  @override
+  Future<Map> upload(File file, String name, String key) async {
+    if (fails != null) throw fails!;
+    uploads.add((name, key));
+    return {'id': key, 'name': name};
+  }
+
   @override
   Future<Probe> probe(String host) async => host.startsWith('192') ? Probe(host, why: 'No answer') : Probe(host, ms: 31);
+}
+
+class FakePicker extends Picker {
+  @override
+  Future<List<Attachment>> photos() async => [Attachment('cart.jpg', '/p/cart.jpg', 5000), Attachment('huge.png', '/p/huge.png', 31 << 20)];
+  @override
+  Future<List<Attachment>> files() async => [Attachment('یک صورتحساب با نامی خیلی خیلی طولانی.pdf', '/p/b.pdf', 9000)];
 }
 
 class FakeChecks extends PhoneChecks {

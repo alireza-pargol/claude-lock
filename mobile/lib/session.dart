@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'asks.dart';
+import 'attach.dart';
 import 'changes.dart';
 import 'dictate.dart';
 import 'guard.dart';
@@ -176,8 +177,9 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
   late final SessionModel s = SessionModel(widget.m.api.fork(), widget.id, label: widget.label);
   late final Api act = widget.m.api.fork(); // what you do must not wait behind the request that waits
   final text = TextEditingController();
+  final attached = Attachments();
   final scroll = ScrollController();
-  String nonce = _number();
+  String nonce = number();
   String? doing;
   String? said; // what came of it: above the line you write in, not over it
   Timer? _saidFor;
@@ -188,8 +190,6 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     setState(() => said = t);
     if (!t.startsWith('✗')) _saidFor = Timer(const Duration(seconds: 6), () => mounted ? setState(() => said = null) : null);
   }
-
-  static String _number() => List.generate(16, (_) => 'abcdefghijkmnpqrstuvwxyz23456789'[Random.secure().nextInt(32)]).join();
 
   @override
   void initState() {
@@ -208,6 +208,7 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     act.close();
     _saidFor?.cancel();
     text.dispose();
+    attached.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -219,25 +220,29 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
         _ => null,
       };
 
-  Future<Map?> _do(String name, String label, [Map<String, dynamic> body = const {}, bool quiet = false]) async {
+  Future<Map?> _do(String name, String label, [Map<String, dynamic> body = const {}, bool quiet = false, Attachments? files]) async {
     if (doing != null || !await Guard.instance.pass(context) || !mounted) return null;
     setState(() {
       doing = label;
       said = null;
     });
-    final r = await attempt(context, () => act.action(name, {'id': s.id, ...body}), quiet: quiet, say: _say);
+    final r = await attempt(context, () async {
+      final keys = await files?.send(act) ?? const [];
+      return act.action(name, {'id': s.id, ...body, if (keys.isNotEmpty) 'files': keys});
+    }, quiet: quiet, say: _say);
     if (mounted) setState(() => doing = null);
     return r;
   }
 
   Future<void> _send() async {
     final t = text.text.trim();
-    if (t.isEmpty) return;
+    if (t.isEmpty && attached.list.isEmpty) return;
     // the same number until it has arrived: trying again never sends it twice
-    final r = await _do('session-send', 'Sending', {'text': t, 'nonce': nonce}, true);
+    final r = await _do('session-send', 'Sending', {'text': t, 'nonce': nonce}, true, attached);
     if (r == null || !mounted) return;
-    nonce = _number();
+    nonce = number();
     text.clear();
+    attached.clear();
     if (r['message'] != 'Sent') _say('${r['message']}');
     if (scroll.hasClients) scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
   }
@@ -395,7 +400,8 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     final wait = s.reach != 'full' && s.working && s.asks.isEmpty;
     return [
       for (final q in s.queued)
-        _bar(t, Icons.schedule_send_rounded, 'In line: ${q['text']}',
+        _bar(t, Icons.schedule_send_rounded,
+            ['In line: ${q['text']}'.trim(), for (final f in (q['files'] as List?) ?? const []) '📎 ${f['name']}'].join('\n'),
             action: IconButton(
                 tooltip: 'Take back',
                 visualDensity: VisualDensity.compact,
@@ -404,15 +410,19 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
                     ? null
                     : () async {
                         final r = await _do('session-unsend', 'Taking it back', {'message': q['id']}, true);
-                        if (r != null && text.text.trim().isEmpty) text.text = '${q['text']}';
+                        if (r == null || !mounted || text.text.trim().isNotEmpty || attached.list.isNotEmpty) return;
+                        text.text = '${q['text']}';
+                        attached.add([for (final f in (q['files'] as List?) ?? const []) Attachment.there('${f['id']}', '${f['name']}')]);
                       })),
       if (s.reach == 'no')
         _bar(t, Icons.link_off_rounded, 'Idle since before session control was on, so it does not listen yet. Write to it once at the computer, or:', action: move)
       else if (wait && s.queued.isEmpty)
         _bar(t, Icons.info_outline_rounded, 'What you write now reaches Claude when this turn is done', action: null),
+      AttachedFiles(attached, enabled: doing == null),
       Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        padding: EdgeInsets.fromLTRB(widget.m.takesFiles ? 0 : 12, 8, 8, 8),
         child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          if (widget.m.takesFiles) AttachButton(attached, enabled: doing == null && s.reach != 'no', say: _say),
           Expanded(
             child: ValueListenableBuilder(
               valueListenable: text,
@@ -440,12 +450,12 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
             ),
           ),
           const SizedBox(width: 6),
-          ValueListenableBuilder(
-            valueListenable: text,
-            builder: (_, v, __) => IconButton.filled(
+          ListenableBuilder(
+            listenable: Listenable.merge([text, attached]),
+            builder: (_, __) => IconButton.filled(
                 tooltip: 'Send',
                 icon: const Icon(Icons.arrow_upward_rounded),
-                onPressed: doing != null || v.text.trim().isEmpty || s.reach == 'no' ? null : _send),
+                onPressed: doing != null || text.text.trim().isEmpty && attached.list.isEmpty || s.reach == 'no' ? null : _send),
           ),
         ]),
       ),
@@ -593,6 +603,7 @@ class StartScreen extends StatefulWidget {
 class _StartScreenState extends State<StartScreen> {
   late final Api api = widget.m.api.fork();
   final text = TextEditingController();
+  final attached = Attachments();
   List<Map>? folders, past;
   String? folder, error;
   bool busy = false;
@@ -607,6 +618,7 @@ class _StartScreenState extends State<StartScreen> {
   void dispose() {
     api.close();
     text.dispose();
+    attached.dispose();
     super.dispose();
   }
 
@@ -625,10 +637,13 @@ class _StartScreenState extends State<StartScreen> {
     }
   }
 
-  Future<void> _go(String action, Map<String, dynamic> body, String label) async {
+  Future<void> _go(String action, Map<String, dynamic> body, String label, [Attachments? files]) async {
     if (busy || !await Guard.instance.pass(context) || !mounted) return;
     setState(() => busy = true);
-    final r = await attempt(context, () => api.action(action, body), quiet: true);
+    final r = await attempt(context, () async {
+      final keys = await files?.send(api) ?? const [];
+      return api.action(action, {...body, if (keys.isNotEmpty) 'files': keys});
+    }, quiet: true);
     if (!mounted) return;
     setState(() => busy = false);
     if (r != null) {
@@ -666,9 +681,16 @@ class _StartScreenState extends State<StartScreen> {
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                           TextField(controller: text, minLines: 2, maxLines: 8, decoration: InputDecoration(hintText: 'What should Claude do?', border: const OutlineInputBorder(), suffixIcon: DictateButton(text, enabled: !busy))),
+                          if (widget.m.takesFiles) ...[
+                            AttachedFiles(attached, enabled: !busy),
+                            Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: AttachButton(attached,
+                                    enabled: !busy, say: (t) => mounted ? ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t))) : null)),
+                          ],
                           const SizedBox(height: 10),
                           FilledButton.icon(
-                              onPressed: busy ? null : () => _go('session-new', {'folder': folder, 'text': text.text.trim()}, '${f.firstWhere((x) => x['path'] == folder)['name']}'),
+                              onPressed: busy ? null : () => _go('session-new', {'folder': folder, 'text': text.text.trim()}, '${f.firstWhere((x) => x['path'] == folder)['name']}', attached),
                               icon: const Icon(Icons.play_arrow_rounded),
                               label: const Text('Start')),
                         ]),

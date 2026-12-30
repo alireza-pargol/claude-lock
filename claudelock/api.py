@@ -228,8 +228,10 @@ def make_handler(ctl, fails: _Fails):
         "thaw": lambda a: one_or_all(a, "pid", lambda p: ctl.thaw_session(int(p)), ctl.thaw_sessions),
         "kill": lambda a: one_or_all(a, "pid", lambda p: ctl.kill_session(int(p)), ctl.kill_sessions),
         "resume": lambda a: one_or_all(a, "id", lambda i: ctl.resume_session(str(i)), ctl.resume_all),
+        "dismiss": lambda a: one_or_all(a, "id", lambda i: ctl.dismiss_session(str(i)), ctl.dismiss_all),
         "approve": lambda a: ctl.answer_prompt(str(a["id"]), flag(a, "yes")),
-        "session-send": session(lambda a: remote.send(text(a, "id"), text(a, "text"), text(a, "nonce", False))),
+        "session-send": session(lambda a: remote.send(text(a, "id"), text(a, "text"), text(a, "nonce", False),
+                                                       attached=a.get("files"))),
         "session-unsend": session(lambda a: remote.unsend(text(a, "id"), text(a, "message"))),
         "session-answer": session(lambda a: remote.answer(
             text(a, "ask"), flag(a, "yes"), a.get("answers") if isinstance(a.get("answers"), dict) else None,
@@ -237,7 +239,7 @@ def make_handler(ctl, fails: _Fails):
         "session-stop": session(lambda a: remote.stop(text(a, "id"))),
         "session-move": session(lambda a: remote.takeover(text(a, "id"), ctl.cfg)),
         "session-open": session(lambda a: remote.reopen(text(a, "id"), ctl.cfg)),
-        "session-new": session(lambda a: remote.start(text(a, "folder"), text(a, "text", False), ctl.cfg)),
+        "session-new": session(lambda a: remote.start(text(a, "folder"), text(a, "text", False), ctl.cfg, a.get("files"))),
         "task-new": session(lambda a: tasks.add(text(a, "folder"), text(a, "text"), ctl.cfg, a.get("own") is True,
                                                 a.get("plan") is True, a.get("first") is True, text(a, "nonce", False))),
         "task-cancel": session(lambda a: tasks.cancel(text(a, "id"))),
@@ -356,6 +358,8 @@ def make_handler(ctl, fails: _Fails):
                         "version": __version__, "platform": "windows" if system.WINDOWS else "linux",
                         "tasks": tasks.brief(ctl.cfg) if ctl.cfg.remote_sessions else None,
                         "changes": bool(ctl.cfg.remote_sessions),     # this version shows them, and keeps prompts
+                        "dismiss": True,                              # takes sessions off the interrupted list
+                        "files": bool(ctl.cfg.remote_sessions),       # and takes files with a message
                         "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
                 if u.path == "/v1/devices":
                     return self._send(200, ctl.phone_status()["devices"])
@@ -434,11 +438,31 @@ def make_handler(ctl, fails: _Fails):
                 traceback.print_exc()
                 return self._send(500, {"error": str(e)})
 
+        def _file(self, dev: dict, q: dict) -> None:
+            """A file for a message: the body as it is, written to the disk as it comes in."""
+            from .core import event
+            try:
+                refresh_config()
+                remote.need(ctl.cfg)
+                res = remote.receive(text(q, "key"), text(q, "name"), int(self.headers.get("Content-Length") or 0), self.rfile.read)
+                event("phone", f"{dev['name']}: {res['message']}")
+                return self._send(200, {"ok": True, **res})
+            except OpError as e:
+                return self._send(409, {"ok": False, "message": str(e)})
+            except (KeyError, ValueError) as e:
+                return self._send(400, {"ok": False, "message": f"bad request: {e}"})
+            except (ConnectionError, TimeoutError, ssl.SSLError):     # the phone left: it sends the file again
+                self.close_connection = True
+            except OSError as e:                       # the disk is full, for one
+                return self._send(500, {"ok": False, "message": f"The file could not be saved: {e.strerror or e}"})
+
         def do_POST(self):
             u = urlparse(self.path)
             dev = self._auth()
             if not dev:
                 return
+            if u.path == "/v1/session/file":
+                return self._file(dev, {k: v[0] for k, v in parse_qs(u.query).items()})
             try:
                 body = json.loads(self._body() or b"{}")
                 if not isinstance(body, dict):

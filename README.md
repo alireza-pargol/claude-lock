@@ -175,10 +175,12 @@ terminal or VS Code, **working / idle / frozen**, model, context size, tokens wr
 | Freeze / unfreeze all | *Freeze all* | `f` | `claude-lock freeze` / `thaw` |
 | Kill one / all | *Kill* in a row / *Kill all* | `K` / `k` | `claude-lock kill [PID]` |
 | Resume interrupted | *Interrupted → Resume* | `R` | `claude-lock resume [ID\|all]` |
+| Dismiss interrupted, one or all | *Interrupted → Dismiss* | `D` | `claude-lock dismiss ID\|all` |
 
 *Interrupted* lists sessions that were killed (by the watchdog or by hand) and sessions that
 **died while working** for any other reason (crash, out of memory). Killing by hand keeps them
-resumable too.
+resumable too. *Dismiss* takes one off the list, *Dismiss all* every one, on the phone as well: they are then not
+resumed by themselves either. The conversations stay in Claude Code.
 
 Where resumed sessions open: `resume_in = "auto"` runs them **inside tmux** and opens a terminal
 attached to it when there is a screen (`tmux attach -t claude-…` from anywhere, SSH included).
@@ -319,6 +321,9 @@ Switch it on at the computer: *Phone → Control sessions* (or `claude-lock phon
 - **Approve or deny a step**, with a reason Claude reads, or with one of the "do not ask again" rules Claude Code
   offers. A plan can be approved or sent back with what should change.
 - **Write to it.** A message that cannot be delivered yet waits in line and can be taken back.
+- **Send pictures and files** with the paper clip: photos, the camera or any file, 10 with one message and 30 MB each. They go
+  straight to your computer (`~/.local/state/claude-lock/remote/files`), stay there for 30 days, and Claude opens them
+  itself; depending on your permission settings it asks you before that.
 - **Stop**, freeze or end it, open it again, or **start a new one** in any folder you have already trusted in
   Claude Code. Conversations from the past are there to read and reopen.
 
@@ -332,6 +337,7 @@ still open after 10 seconds, and when Claude is done with something you asked fo
 | Message while Claude is idle | at once | at once |
 | Message while Claude works | when this turn is done | at once |
 | `/` commands | – | ✓ |
+| "Yes, do it" as a message | Claude asks once more | ✓ |
 | Stop | when the step it is on is done | at once |
 
 **Continue here** (in the session's menu) moves a session from the left column to the right one: it closes in VS
@@ -341,6 +347,9 @@ in the left column.)
 
 Good to know:
 
+- In VS Code or a plain terminal a message from the phone reaches Claude through a hook, and Claude Code does not let that
+  count as your approval of a risky step such as a push. Claude is told to ask with a question instead: tap the
+  answer on the phone, that one counts. In tmux your message is an ordinary one.
 - In a VS Code window Claude's answers appear as usual, but your messages from the phone may not be shown there.
 - A session that was already idle when you switched this on may not listen yet. The app says so: write to it once
   at the computer, or use *Continue here*.
@@ -441,7 +450,7 @@ Your own bot — it stays yours for anything else you build on it.
    ```
 
 - **Alerts**: drops, freezes, kills, resumes, failovers, exit-country warnings.
-- **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl freeze`, `/cl thaw`,
+- **Commands**: `/cl` (status), `/cl sessions`, `/cl resume [id]`, `/cl dismiss ID` (or `all`), `/cl freeze`, `/cl thaw`,
   `/cl kill`, `/cl exit`, `/cl usage`, `/cl history`, `/cl prompts`, `/cl approve [n]`, `/cl deny [n]`,
   `/cl tokens [on|off|<mode>]`.
   Only your chat ids get answers.
@@ -471,6 +480,7 @@ claude-lock sessions [--json]      every Claude session in detail, and the inter
 claude-lock freeze | thaw          pause every Claude session now / let them carry on
 claude-lock kill [PID]             kill all Claude sessions (or one); they stay resumable
 claude-lock resume [ID|all]        reopen an interrupted session and tell Claude to continue
+claude-lock dismiss ID|all         take interrupted sessions off the list; the conversations stay
 claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
 claude-lock failover [ID…|auto|off]  backup profiles (--after SECONDS)
 claude-lock usage [-d 7] [--json]  tokens per day and per project

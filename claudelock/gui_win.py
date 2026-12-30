@@ -482,8 +482,9 @@ class Window(traymenu.Actions, QMainWindow):
         self.b_freeze = button("Freeze all", self.toggle_freeze, "flat")
         self.g_sessions = Group("Claude sessions", "", self.b_freeze, button("Kill all", self.confirm_kill, "flat-red"))
         self.b_resume_all = button("Resume all", lambda: self.act(self.ctl.resume_all), "flat")
+        self.b_dismiss_all = button("Dismiss all", self.confirm_dismiss, "flat")
         self.g_interrupted = Group("Interrupted", "Killed or crashed while working. Resume reopens the conversation in a "
-                                                  "terminal and tells Claude to carry on.", self.b_resume_all)
+                                                  "terminal and tells Claude to carry on.", self.b_dismiss_all, self.b_resume_all)
         self.g_interrupted.hide()
         return [self.g_prompts, self.g_sessions, self.g_interrupted]
 
@@ -1135,6 +1136,7 @@ class Window(traymenu.Actions, QMainWindow):
                                  "killed": o.updated, "working": True} for o in s.orphans]
         self.g_interrupted.setVisible(bool(rest))
         self.b_resume_all.setVisible(len(rest) > 1)
+        self.b_dismiss_all.setVisible(len(rest) > 1)
         ikey = [(d["id"], d.get("killed")) for d in rest]
         if ikey != self.int_key:
             self.int_key = ikey
@@ -1145,6 +1147,7 @@ class Window(traymenu.Actions, QMainWindow):
                 tags = ([Badge("mid-task", "amber")] if d.get("working") else []) \
                     + ([Badge("auto", "blue")] if d.get("auto") else [])
                 r = Row(d.get("label") or d["id"][:8], "…", "pause", *tags,
+                        button("Dismiss", lambda sid=d["id"]: self.act(self.ctl.dismiss_session, sid), "flat"),
                         button("Resume", lambda sid=d["id"]: self.act(self.ctl.resume_session, sid), "go"))
                 self.int_rows.append((self.g_interrupted.rows.add(r), d))
         for r, d in self.int_rows:
@@ -1555,6 +1558,11 @@ class Window(traymenu.Actions, QMainWindow):
         if Ask(self, f"Kill {n} Claude session{'s' if n != 1 else ''}?", "They stop immediately. They stay in the Interrupted "
                "list so you can resume them.", "Kill all", "red").exec():
             self.act(self.ctl.kill_sessions)
+
+    def confirm_dismiss(self) -> None:
+        if Ask(self, "Dismiss all interrupted sessions?", "They leave this list and are not resumed by themselves. Their "
+               "conversations stay in Claude Code.", "Dismiss all", "red").exec():
+            self.act(self.ctl.dismiss_all)
 
     def open_folder(self, path: str) -> None:
         if not os.path.isdir(path):

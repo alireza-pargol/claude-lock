@@ -30,11 +30,14 @@ from .config import STATE_DIR, Config
 from .system import OpError
 
 DIR = STATE_DIR / "remote"
-ON, ASKS, ANSWERS, INBOX, LISTEN, HALT = (DIR / n for n in ("on", "asks", "answers", "inbox", "listen", "halt"))
+ON, ASKS, ANSWERS, INBOX, LISTEN, HALT, FILES = (DIR / n for n in ("on", "asks", "answers", "inbox", "listen", "halt", "files"))
 BACKUP = STATE_DIR / "settings.json.before-remote"
 HOOK = Path(__file__).with_name("remote_hook.py")
 FOREVER = 1_728_000                                    # 20 days: a hook's timeout must fit a 32-bit timer
 MESSAGE = 20_000                                       # characters
+FILE = 30 * 1024 * 1024                                # bytes of one attached file
+ATTACHED = 10                                          # files with one message
+KEEP = 30 * 86400                                      # seconds an attached file stays here
 _SID = re.compile(r"[0-9A-Za-z-]{8,64}")
 _ASK = re.compile(r"ask-[0-9a-f]{12}")
 GONE = "This session is not running any more. Open it again to write to it"
@@ -341,23 +344,96 @@ def _queued(sid: str) -> list[dict]:
     for p in sorted((INBOX / sid).glob("*.json")):
         d = _read(p)
         if d:
-            res.append({"id": p.stem, "text": d.get("text", ""), "at": d.get("at", 0)})
+            res.append({"id": p.stem, "text": d.get("said", d.get("text", "")), "files": d.get("files") or [], "at": d.get("at", 0)})
     return res
 
 
-def send(sid: str, text: str, nonce: str = "", via: str = "phone") -> str:
-    """nonce: the phone's own number for this message, so that a second try after a lost answer changes nothing."""
+# ---------- files that come with a message ----------
+def _file_name(name: str) -> str:
+    """A name from the phone, fit for a file on Linux and Windows and for one line of a message."""
+    name = re.split(r"[\\/]", name)[-1]
+    name = "".join("_" if c in '<>:"|?*' or not c.isprintable() else c for c in name).strip(" .")
+    stem, dot, end = name.rpartition(".")
+    if not dot or len(end) > 10:
+        stem, end = name, ""
+    if re.fullmatch(r"(?i)con|prn|aux|nul|com\d|lpt\d", stem.split(".")[0].strip()):
+        stem = "_" + stem
+    stem = stem.encode()[:120].decode(errors="ignore").strip(" .") or "file"      # a file name has 255 bytes at most
+    return f"{stem}.{end}" if end else stem
+
+
+def receive(key: str, name: str, size: int, read) -> dict:
+    """One file from the phone; read(n) gives its next bytes. key: the phone's own number for it, as in send()."""
+    if not _KEY.fullmatch(key):
+        raise ValueError("key")
+    if size <= 0:
+        raise OpError("That file is empty")
+    if size > FILE:
+        raise OpError(f"That file is too large ({size / 1048576:.0f} MB, {FILE // 1048576} MB at most)")
+    name = _file_name(name)
+    FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
+    part = FILES / f"{key}.{secrets.token_hex(4)}.part"
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            left = size
+            while left:
+                b = read(min(left, 1 << 16))
+                if not b:
+                    raise ConnectionError("the phone left in the middle of a file")
+                f.write(b)
+                left -= len(b)
+        with _SENDING:
+            if not _file(key):                         # there already: the answer to the first try was lost
+                (FILES / key).mkdir(mode=0o700, exist_ok=True)
+                files.replace(part, FILES / key / name)
+    finally:
+        files.unlink(part)
+    return {"id": key, "name": name, "message": f"{name} has arrived"}
+
+
+def _file(key: str) -> Path | None:
+    try:
+        return next((p for p in (FILES / key).iterdir() if p.is_file()), None)
+    except OSError:
+        return None
+
+
+def _attached(keys) -> list[dict]:
+    if not isinstance(keys or [], list) or not all(isinstance(k, str) and _KEY.fullmatch(k) for k in keys or []):
+        raise ValueError("files")
+    if len(keys or []) > ATTACHED:
+        raise OpError(f"{ATTACHED} files at most with one message")
+    res = [(k, _file(k)) for k in keys or []]
+    if not all(p for _, p in res):
+        raise OpError("An attached file is not on the computer any more. Attach it again")
+    return [{"id": k, "name": p.name} for k, p in res]
+
+
+def _with(text: str, attached: list[dict]) -> str:
+    """The message as Claude gets it: it opens the files itself. feed.py turns this into names again."""
+    if not attached:
+        return text
+    return "\n\n".join(filter(None, [text, "\n".join([feed.ATTACHED, *(f"- {FILES / a['id'] / a['name']}" for a in attached)])]))
+
+
+_KEY = re.compile(r"[0-9A-Za-z]{6,40}")
+
+
+def send(sid: str, text: str, nonce: str = "", via: str = "phone", attached=None) -> str:
+    """nonce: the phone's own number for this message, so that a second try after a lost answer changes nothing.
+    attached: the keys of files it sent before (receive)."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not text:
+    if not text and not attached:
         raise OpError("The message is empty")
     if len(text) > MESSAGE:
         raise OpError(f"The message is too long ({len(text)} characters, {MESSAGE} at most)")
-    if nonce and not re.fullmatch(r"[0-9A-Za-z]{6,40}", nonce):
+    if nonce and not _KEY.fullmatch(nonce):
         raise ValueError("nonce")
     with _SENDING:
         if nonce and nonce in _SENT:
             return _SENT[nonce]
-        msg = _send(_running(sid), text, nonce or secrets.token_hex(6), via)
+        msg = _send(_running(sid), text, nonce or secrets.token_hex(6), via, _attached(attached))
         if nonce:
             _SENT[nonce] = msg
             while len(_SENT) > 200:
@@ -372,8 +448,8 @@ _SENT: dict[str, str] = {}
 _WROTE: dict[str, float] = {}                          # sessions written to from the phone: it hears when they are done
 
 
-def _send(x: dict, text: str, nonce: str, via: str) -> str:
-    sid, pid = x["id"], x["pid"]
+def _send(x: dict, said: str, nonce: str, via: str, attached: list[dict]) -> str:
+    sid, pid, text = x["id"], x["pid"], _with(said, attached)
     frozen = sessions.is_frozen(pid)
     target = pane(pid)
     if target and not frozen and x["status"] in ("idle", "busy"):
@@ -384,7 +460,7 @@ def _send(x: dict, text: str, nonce: str, via: str) -> str:
         raise OpError("This session cannot be reached yet: it has been idle since before session control was "
                       "switched on. Use “Continue here”, or write to it once at the computer")
     p = INBOX / sid / f"{int(time.time() * 1000)}-{nonce}.json"
-    _write(p, {"text": text, "pid": pid, "at": time.time(), "via": via})
+    _write(p, {"text": text, "said": said, "files": attached, "pid": pid, "at": time.time(), "via": via})
     if frozen:
         return "Claude is frozen: it gets this when it carries on"
     if x["status"] != "idle":
@@ -586,7 +662,7 @@ def takeover(sid: str, cfg: Config) -> str:
     s = next((s for s in sessions.live() if s.pid == x["pid"]), None)
     if not s or not s.transcript:
         raise OpError("This session has no conversation to carry on yet")
-    left = [m["text"] for m in _queued(sid)]
+    left = [_with(m["text"], m["files"]) for m in _queued(sid)]
     sessions.remember([s], "moved for the phone", auto=False)      # if the next step fails it can be resumed
     sessions.kill([x["pid"]])
     msg = sessions.resume(sid, s.cwd, cfg, "\n\n".join(left) or None, s.label)
@@ -607,14 +683,15 @@ def reopen(sid: str, cfg: Config) -> str:
     return f"{label} is open again{_attach_hint(sessions.resume(sid, cwd, cfg, None, label))}"
 
 
-def start(cwd: str, text: str, cfg: Config) -> dict:
+def start(cwd: str, text: str, cfg: Config, attached=None) -> dict:
     cfg = _here(cfg)
     if cwd not in {f["path"] for f in folders()}:      # Claude Code trusts it already; the phone names no other
         raise OpError("Start Claude in that folder once at the computer first")
     if len(text) > MESSAGE:
         raise OpError("The message is too long")
-    sid, where = sessions.start(cwd, cfg, text.strip())
-    if text.strip():
+    text = _with(text.strip(), _attached(attached))
+    sid, where = sessions.start(cwd, cfg, text)
+    if text:
         _WROTE[sid] = time.time()
     return {"message": f"Started in {Path(cwd).name}{_attach_hint(where)}", "id": sid}
 
@@ -830,6 +907,12 @@ class Announcer(threading.Thread):
                 _write(p, {**d, "pid": live[sid]["pid"]})
             elif sid not in live and (sid not in back or time.time() - d.get("at", 0) > 86400):
                 files.unlink(p)
+        for p in FILES.glob("*"):
+            try:
+                if time.time() - p.stat().st_mtime > KEEP:
+                    shutil.rmtree(p) if p.is_dir() else p.unlink()
+            except OSError:
+                pass
         for p in LISTEN.glob("*.lock"):
             pid = p.stem.rpartition(".")[2]
             if pid.isdigit() and int(pid) not in pids and not _held(p):
@@ -843,6 +926,7 @@ def forget() -> str:
     if not ON.exists() and HOOK.name not in json.dumps(_settings(Path(cfg.claude_settings)).get("hooks") or {}):
         return ""
     msg = turn_off(cfg.claude_settings)
+    shutil.rmtree(FILES, ignore_errors=True)
     if cfg.remote_sessions:
         cfg.remote_sessions = False
         config.save(cfg)

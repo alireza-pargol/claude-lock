@@ -162,10 +162,12 @@ def take(base, sid, pid):
 
 
 def words(msgs):
-    """How Claude is told. Claude Code shows it as the feedback of a hook, so it says where it came from."""
+    """How Claude is told. Claude Code shows it as the feedback of a hook, and Claude rightly does not take that for
+    the user's approval of a risky step. A question does count: its answer is the user's own (see ask)."""
     where = "on this computer" if all(m.get("via") == "computer" for m in msgs) else "on their own paired phone"
     what = "this message" if len(msgs) == 1 else f"these {len(msgs)} messages"
-    return f"The user sent {what} from the Claude Lock app {where}:\n\n" + "\n\n".join(m["text"] for m in msgs)
+    how = " (for a step that needs their approval, ask with AskUserQuestion; they can answer it there)"
+    return f"The user sent {what} from the Claude Lock app {where}{how}:\n\n" + "\n\n".join(m["text"] for m in msgs)
 
 
 def listen(base, d):

@@ -178,6 +178,9 @@ class ComputerModel extends ChangeNotifier {
   /// The computer shows changes, and keeps prompts.
   bool get showsChanges => controls && s['changes'] == true;
 
+  /// The computer takes files with a message.
+  bool get takesFiles => controls && s['files'] == true;
+
   /// Approvals read from a screen: only yes or no. Those that are in [asks] as well are left out.
   List<Map> get prompts => _list('prompts').where((p) => p['ask'] != true || !controls).toList();
   List<Map> get links => _list('links');
@@ -185,6 +188,9 @@ class ComputerModel extends ChangeNotifier {
         ..._list('interrupted'),
         ..._list('orphans').map((o) => {...o, 'why': 'died while working', 'killed': o['updated']}),
       ];
+
+  /// The computer can take sessions off that list.
+  bool get dismisses => s['dismiss'] == true;
   bool get anyFrozen => sessions.any((x) => x['frozen'] == true);
   Map? link(String kind) => links.where((l) => l['kind'] == kind).firstOrNull;
   String? get linkLock => (s['link_lock'] as Map?)?['kind'] as String?;

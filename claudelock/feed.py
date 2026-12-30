@@ -20,6 +20,9 @@ MOST = 16 * 1024 * 1024                                # read for one page at mo
 # a message of ours comes back as the feedback of a hook (remote_hook.words)
 _OURS = re.compile(r"The user sent (?:this message|these \d+ messages) from the Claude Lock app on [^:\n]+:\n\n(.*?)"
                    r"\s*(?:</system-reminder>\s*)?$", re.S)
+# files that came with a message (remote._with): people see their names, Claude the paths
+ATTACHED = "Attached from the phone, saved on this computer:"
+_FILES = re.compile(re.escape(ATTACHED) + r"((?:\n- [^\n]+)+)")
 _TAGS = re.compile(r"<(system-reminder|ide_selection|ide_opened_file|local-command-caveat)>.*?</\1>\s*", re.S)
 
 
@@ -94,11 +97,15 @@ def describe(tool: str, data: dict, most: int = 6_000) -> dict:
 
 
 # ---------- lines to items ----------
+def _named(text: str) -> str:
+    return _FILES.sub(lambda m: "\n".join("📎 " + _name(ln[2:]) for ln in m[1].strip().split("\n")), text)
+
+
 def _said(text: str) -> tuple[str, str]:
     """What a person said in a "user" line, and how: ("you" | "phone" | "command" | "", text)."""
     m = _OURS.search(text)
     if m and ("hook" in text[:m.start()] or not text[:m.start()].strip()):
-        return "phone", m[1].strip()
+        return "phone", _named(m[1].strip())
     if "<command-name>" in text:
         name = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
         args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
@@ -106,7 +113,7 @@ def _said(text: str) -> tuple[str, str]:
     text = _TAGS.sub("", text).strip()
     if not text or text.startswith(("<task-notification", "<local-command", "<bash-", "<command-", "Caveat:")):
         return "", ""
-    return "you", text
+    return "you", _named(text)
 
 
 def _result(b: dict) -> str:

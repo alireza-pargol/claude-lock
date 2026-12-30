@@ -104,6 +104,18 @@ class Api {
   Future<Map> action(String name, [Map<String, dynamic> body = const {}]) async =>
       (await _request('POST', '/v1/actions/$name', body: body, timeout: const Duration(seconds: 120))) as Map;
 
+  /// A file for a message, as it is. [key] names it in the message; the same one again never stores it twice.
+  Future<Map> upload(File file, String name, String key) async {
+    final int size;
+    try {
+      size = await file.length();
+    } on FileSystemException {
+      throw ApiError('$name is not on this phone any more. Attach it again');
+    }
+    return await _request('POST', '/v1/session/file?${Uri(queryParameters: {'name': name, 'key': key}).query}',
+        file: file, size: size, timeout: const Duration(minutes: 10)) as Map;
+  }
+
   /// Tries one address: how long it took, or why it did not answer.
   Future<Probe> probe(String host) async {
     final c = _newClient();
@@ -145,7 +157,7 @@ class Api {
   }
 
   Future<dynamic> _request(String method, String path,
-      {Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 20)}) async {
+      {Map<String, dynamic>? body, File? file, int size = 0, Duration timeout = const Duration(seconds: 20)}) async {
     Object? lastErr;
     for (final host in _order) {
       try {
@@ -156,6 +168,11 @@ class Api {
           req.headers.contentType = ContentType.json;
           req.contentLength = bytes.length; // not chunked: the body must arrive whole
           req.add(bytes);
+        }
+        if (file != null) {
+          req.headers.contentType = ContentType.binary;
+          req.contentLength = size;
+          await req.addStream(file.openRead()).timeout(timeout);
         }
         final res = await req.close().timeout(timeout);
         final text = await res.transform(utf8.decoder).join().timeout(timeout);
@@ -178,7 +195,7 @@ class Api {
       } on TimeoutException {
         close();
         // it has arrived and may still run there: sending it to the next address would do it twice
-        if (method == 'POST') throw ApiError('${computer.name} is still working on it. The result shows here when it is done.');
+        if (method == 'POST' && file == null) throw ApiError('${computer.name} is still working on it. The result shows here when it is done.');
         lastErr = 'timeout';
       } catch (e) {
         lastErr = e; // unreachable at this address: try the next one

@@ -1070,6 +1070,8 @@ def desktop_app():
         ok(pressed(op, *args), text)
     find(w.int_rows[1][0], "Resume").click()
     ok(pressed("resume_session", "i2"), "Resume one")
+    find(w.int_rows[1][0], "Dismiss").click()
+    ok(pressed("dismiss_session", "i2"), "Dismiss one")
     ex = w.session_rows[0][1]
     ok(ex.head.title.text() == "<b>A & B</b>" and ex.head.title.textFormat() == Qt.TextFormat.PlainText, "session names are shown as they are")
     tap(ex.head)

@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="claude-lock-test-"))
@@ -591,6 +592,37 @@ for _ in range(3):
 sessions.remember([sessions.Session(pid=1, id="zz", cwd=str(work), status="busy")], "route down", auto=True)
 c.resume_all(only_auto=True)
 ok(not any("--resume zz" in " ".join(cmd) for cmd in launched), "a session resumed 3 times in 30 min is not resumed again")
+
+print("dismissing interrupted sessions")
+from claudelock.system import OpError as _Op  # noqa: E402
+S = lambda i, **k: sessions.Session(pid=1, id=i, cwd=str(work), name=i, status="busy", **k)  # noqa: E731
+sessions._save(sessions.INTERRUPTED, [])
+sessions.remember([S("dead-1"), S("dead-2")], "route down", auto=True)
+note = sessions.SESSIONS_DIR / "999999.json"
+note.parent.mkdir(parents=True, exist_ok=True)
+real_info, real_path, real_alive = sessions.transcript_info, sessions.transcript_path, system.pid_alive
+sessions.transcript_info = lambda p: {"mid_task": True, "title": "crashed"}
+sessions.transcript_path = lambda *a: Path("x")
+system.pid_alive = lambda pid, *a: pid != 999999 and real_alive(pid, *a)
+died = lambda sid, at: note.write_text(json.dumps({"sessionId": sid, "status": "busy", "cwd": str(work), "updatedAt": at * 1000}))  # noqa: E731
+orphan = lambda: [o.id for o in sessions.orphans() if o.id in ("dead-1", "crash-1")]  # noqa: E731
+died("dead-1", time.time() - 5)
+c.dismiss_session("dead-1")
+ok([d["id"] for d in sessions.interrupted()] == ["dead-2"] and not orphan(), "one goes, and does not come back as a crashed one")
+for bad in ("dead-1", "", "nope"):
+    try:
+        c.dismiss_session(bad)
+        ok(False, f"refused: {bad!r}")
+    except _Op:
+        ok(True, f"refused: {bad!r}")
+died("crash-1", time.time() - 5)
+ok(orphan() == ["crash-1"], "a crashed one is listed")
+ok(c.dismiss_all() == "Dismissed 2 interrupted sessions" and not sessions.interrupted() and not orphan(), "all go, crashed ones too")
+ok(c.dismiss_all() == "Nothing is interrupted", "nothing left to dismiss")
+died("crash-1", time.time() + 5)
+ok(orphan() == ["crash-1"], "interrupted again later: listed again")
+note.unlink()
+sessions.transcript_info, sessions.transcript_path, system.pid_alive = real_info, real_path, real_alive
 
 print("telegram: your own bot")
 from claudelock import telegram  # noqa: E402

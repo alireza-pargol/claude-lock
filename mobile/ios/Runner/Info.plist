@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>To scan the pairing QR code shown by Claude Lock on your computer.</string>
+	<string>To scan the pairing QR code shown by Claude Lock on your computer, and to take a picture for a message to Claude.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>To send the pictures you choose to Claude on your computer.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>To make sure it is you before Claude on your computer is controlled from this phone.</string>
 	<key>NSLocalNetworkUsageDescription</key>

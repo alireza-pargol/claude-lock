@@ -128,7 +128,7 @@ def show_sessions(s: Snapshot) -> None:
     rest = s.interrupted + [{"id": o.id, "label": o.label, "cwd": o.cwd, "why": "died while working",
                              "killed": o.updated, "working": True} for o in s.orphans]
     if rest:
-        p("\n [bold]Interrupted[/] [dim](claude-lock resume ID | all)[/]")
+        p("\n [bold]Interrupted[/] [dim](claude-lock resume ID | all, claude-lock dismiss ID | all)[/]")
         for d in rest:
             mark = "[yellow]mid-task[/]" if d.get("working") else "[dim]idle[/]"
             p(f"  {d['id'][:8]}  {mark}  [bold]{d.get('label', '')}[/]  "
@@ -252,6 +252,8 @@ def main(argv=None) -> None:
     rs = sub.add_parser("resume", help="reopen an interrupted session (or all) and let Claude continue")
     rs.add_argument("id", nargs="?", default="all", help="session id (prefix) or 'all'")
     rs.add_argument("--no-prompt", action="store_true", help="just reopen it, do not ask Claude to continue")
+    di = sub.add_parser("dismiss", help="take an interrupted session (or all) off the list; the conversation stays")
+    di.add_argument("id", help="session id (prefix) or 'all'")
     sub.add_parser("freeze", help="pause every Claude session now")
     sub.add_parser("thaw", help="let frozen Claude sessions carry on")
     ks = sub.add_parser("killswitch", help="firewall rule that rejects direct packets to Anthropic")
@@ -439,6 +441,8 @@ def main(argv=None) -> None:
             run_action(c.resume_all)
         else:
             run_action(c.resume_session, a.id, None if a.no_prompt else "default")
+    elif a.cmd == "dismiss":
+        run_action(c.dismiss_all) if a.id == "all" else run_action(c.dismiss_session, a.id)
     elif a.cmd == "freeze":
         run_action(c.freeze_sessions)
     elif a.cmd == "thaw":

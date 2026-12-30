@@ -36,7 +36,7 @@ OPS_DIR = STATE_DIR / "ops"                     # one result file per background
 OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitch_off", "set_profile", "sync",
        "restart_throne", "set_option", "telegram_setup", "telegram_test", "telegram_forget", "phone_enable",
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
-       "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
+       "resume_all", "dismiss_session", "dismiss_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
        "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
        "backups_auto", "send_report", "phone_control", "tailscale_on", "tailscale_off",
        "projects_add", "projects_remove", "tasks_pause", "tasks_stop"}
@@ -1138,7 +1138,7 @@ class Controller:
             system.svc("disable", "--now", telegram.SERVICE)
 
     def answer(self, words: list[str]) -> str:
-        """Plain-text answers for a chat: /cl, /cl sessions, /cl resume [id], /cl freeze|thaw|kill|exit."""
+        """Plain-text answers for a chat: /cl, /cl sessions, /cl resume [id], /cl dismiss ID|all, /cl freeze|thaw|kill|exit."""
         cmd = (words[0] if words else "status").lstrip("/").lower()
         try:
             if cmd in ("status", "s", ""):
@@ -1169,6 +1169,10 @@ class Controller:
                 return "\n".join(out) or "No sessions"
             if cmd == "resume":
                 return self.resume_session(words[1]) if len(words) > 1 else self.resume_all()
+            if cmd == "dismiss":
+                if len(words) < 2:
+                    return "Which one? /cl dismiss ID, or /cl dismiss all"
+                return self.dismiss_all() if words[1].lower() == "all" else self.dismiss_session(words[1])
             if cmd in ("prompts", "approve", "deny", "yes", "no"):
                 ps = remote.prompts(self.cfg)
                 if cmd == "prompts" or len(words) < 2 and len(ps) != 1:
@@ -1228,7 +1232,7 @@ class Controller:
                 ok_ = sum(d["ok"] for d in h)
                 fail = sum(d["fail"] for d in h)
                 return f"Last 24 h: {100 * ok_ / max(1, ok_ + fail):.2f}% up" if h else "No history yet"
-            return ("Claude Lock commands:\n/cl — status\n/cl connect\n/cl report — the last 24 hours\n/cl sessions\n/cl resume [id]\n/cl freeze · /cl thaw\n"
+            return ("Claude Lock commands:\n/cl — status\n/cl connect\n/cl report — the last 24 hours\n/cl sessions\n/cl resume [id]\n/cl dismiss ID · /cl dismiss all\n/cl freeze · /cl thaw\n"
                     "/cl kill\n/cl exit — exit IP and country\n/cl history\n/cl usage — tokens per day and project\n/cl prompts — approvals waiting\n"
                     "/cl approve [n] · /cl deny [n]\n/cl tokens — token saver · /cl tokens on|off|<mode>\n"
                     "/cl learn — what Claude learned · /cl learn on|off|frozen|reset · /cl learn forget <n>")
@@ -1415,6 +1419,31 @@ class Controller:
             alert(self.cfg, "resume", "Not resumed automatically",
                   "Interrupted again and again, or failed: " + ", ".join(skipped) + ". Resume them by hand.")
         return f"Resumed {len(done)} session(s)" + (f", skipped {len(skipped)}" if skipped else "")
+
+    def _stopped(self) -> dict[str, str]:
+        """{id: label} of everything on the Interrupted list."""
+        live = {x.id for x in sessions.live()}
+        res = {o.id: o.label for o in sessions.orphans() if o.id not in live}
+        return res | {d["id"]: d.get("label") or d["id"][:8] for d in sessions.interrupted()}
+
+    def dismiss_session(self, sid: str, progress: Progress = _noop) -> str:
+        """Take one session off the Interrupted list; its conversation stays."""
+        known = self._stopped()
+        hits = [k for k in known if sid and k.startswith(sid)]
+        if len(hits) != 1:
+            raise OpError(f"{'No' if not hits else 'More than one'} interrupted session matches '{sid}'")
+        sessions.dismiss(hits)
+        event("resume", f"Dismissed {known[hits[0]]}")
+        return f"Dismissed {known[hits[0]]}"
+
+    def dismiss_all(self, progress: Progress = _noop) -> str:
+        known = self._stopped()
+        if not known:
+            return "Nothing is interrupted"
+        sessions.dismiss(list(known))
+        msg = f"Dismissed {len(known)} interrupted session{'s' if len(known) != 1 else ''}"
+        event("resume", msg)
+        return msg
 
     # ---------- history ----------
     @staticmethod

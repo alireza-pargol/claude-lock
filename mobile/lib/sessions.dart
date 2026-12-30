@@ -89,7 +89,22 @@ class SessionsScreen extends StatelessWidget {
           subtitle: 'Resume reopens the conversation on the computer and tells Claude to continue',
           trailing: rest.length < 2
               ? null
-              : TextButton(
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (m.dismisses)
+                    TextButton(
+                        onPressed: !idle
+                            ? null
+                            : () async {
+                                if (await confirm(context, 'Dismiss all ${rest.length} sessions?',
+                                        body: 'They leave this list and are not resumed by themselves. Their conversations stay on the computer.',
+                                        yes: 'Dismiss',
+                                        danger: true) &&
+                                    context.mounted) {
+                                  run(context, m, 'dismiss', body: {'all': true}, label: 'Dismissing');
+                                }
+                              },
+                        child: const Text('Dismiss all')),
+                  TextButton(
                   onPressed: !idle
                       ? null
                       : () async {
@@ -98,15 +113,24 @@ class SessionsScreen extends StatelessWidget {
                           }
                         },
                   child: const Text('Resume all')),
+                ]),
           children: [
             for (final d in rest)
               ListTile(
                 leading: const Icon(Icons.pause_circle_outline_rounded),
                 title: Text('${d['label'] ?? d['title'] ?? d['id']}', maxLines: 2, overflow: TextOverflow.ellipsis),
                 subtitle: Text([if ('${d['why'] ?? ''}' != '') d['why'], ago(d['killed'] as num?)].join(' · ')),
-                trailing: FilledButton.tonal(
-                    onPressed: idle ? () => run(context, m, 'resume', body: {'id': d['id']}, label: 'Resuming') : null,
-                    child: const Text('Resume')),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  FilledButton.tonal(
+                      onPressed: idle ? () => run(context, m, 'resume', body: {'id': d['id']}, label: 'Resuming') : null,
+                      child: const Text('Resume')),
+                  if (m.dismisses)
+                    IconButton(
+                        tooltip: 'Dismiss',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: idle ? () => run(context, m, 'dismiss', body: {'id': d['id']}, label: 'Dismissing') : null),
+                ]),
               ),
           ],
         ),

@@ -24,6 +24,7 @@ CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", HOME / ".claude"))
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
 PROJECTS_DIR = CLAUDE_DIR / "projects"
 INTERRUPTED = STATE_DIR / "interrupted.json"     # sessions we killed, waiting to be resumed
+DISMISSED = STATE_DIR / "dismissed.json"         # taken off that list by hand: {id: when}
 FROZEN = STATE_DIR / "frozen.json"               # {"since": t, "pids": [...]}
 RESUMES = STATE_DIR / "resumes.json"             # resume history per session id (loop guard)
 
@@ -200,7 +201,7 @@ def live() -> list[Session]:
 
 def orphans() -> list[Session]:
     """Sessions whose process died without cleaning up while Claude said it was busy (crash, OOM, kill -9)."""
-    res = []
+    res, gone = [], _load(DISMISSED, {})
     try:
         files = list(SESSIONS_DIR.glob("*.json"))
     except OSError:
@@ -211,7 +212,8 @@ def orphans() -> list[Session]:
         m = _meta(int(f.stem))
         if system.pid_alive(int(f.stem), *([m.get("procStart")] if system.WINDOWS else [])):
             continue
-        if m.get("status") == "busy" and time.time() - (m.get("updatedAt") or 0) / 1000 < 86400:
+        at = (m.get("updatedAt") or 0) / 1000
+        if m.get("status") == "busy" and time.time() - at < 86400 and at > gone.get(m.get("sessionId"), 0):
             s = _from_meta(None, m)
             if s.mid_task:
                 res.append(s)
@@ -251,6 +253,14 @@ def remember(sessions: list[Session], why: str, auto: bool) -> None:
 
 def forget(sid: str) -> None:
     _save(INTERRUPTED, [d for d in interrupted() if d.get("id") != sid])
+
+
+def dismiss(sids: list[str]) -> None:
+    """Off the list for good. The conversation stays, and a session that is interrupted again later is listed again.
+    Also noted for those we killed: Claude's own note of them may still say busy, and they would come back as died."""
+    now = time.time()
+    _save(DISMISSED, {**{k: t for k, t in _load(DISMISSED, {}).items() if now - t < 2 * 86400}, **dict.fromkeys(sids, now)})
+    _save(INTERRUPTED, [d for d in interrupted() if d.get("id") not in sids])
 
 
 # ---------- freeze / thaw / kill ----------

@@ -401,6 +401,7 @@ class ClaudeLockTUI(App):
         Binding("x", "toggle_killswitch", "Kill-switch"),
         Binding("f", "freeze", "Freeze/thaw"),
         Binding("R", "resume", "Resume"),
+        Binding("D", "dismiss", "Dismiss interrupted", show=False),
         Binding("K", "kill_one", "Kill one", show=False),
         Binding("g", "telegram", "Telegram"),
         Binding("o", "toggle_tokens", "Token saver"),
@@ -718,7 +719,7 @@ class ClaudeLockTUI(App):
         rest = s.interrupted + [{"id": o.id, "label": o.label, "cwd": o.cwd, "why": "died while working",
                                  "killed": o.updated, "working": True} for o in s.orphans]
         if rest:
-            out.append(Text("\n Interrupted  (R to resume)", style="bold"))
+            out.append(Text("\n Interrupted  (R to resume, D to dismiss)", style="bold"))
             for d in rest[:8]:
                 t = Text()
                 t.append(" ⏸ ", style=COLORS["warn"] if d.get("working") else "dim")
@@ -987,15 +988,22 @@ class ClaudeLockTUI(App):
             self.notify("No Claude sessions running")
 
     def action_resume(self) -> None:
+        self._interrupted("Resume a session (Claude is told to continue)", "▶ Resume all", self.ctl.resume_session, self.ctl.resume_all)
+
+    def action_dismiss(self) -> None:
+        self._interrupted("Dismiss a session (off this list; the conversation stays)", "✕ Dismiss all",
+                          self.ctl.dismiss_session, self.ctl.dismiss_all)
+
+    def _interrupted(self, title: str, every: str, one, all_) -> None:
         s = self.snap
         if not s:
             return
         rest = s.interrupted + [{"id": o.id, "label": o.label, "why": "died while working", "working": True,
                                  "killed": o.updated} for o in s.orphans]
         if not rest:
-            self.notify("Nothing to resume")
+            self.notify("Nothing is interrupted")
             return
-        items = [("all", Text("▶ Resume all", style="bold"))] if len(rest) > 1 else []
+        items = [("all", Text(every, style="bold"))] if len(rest) > 1 else []
         for d in rest:
             t = Text()
             t.append(f"{d.get('label') or d['id'][:8]}", style="bold")
@@ -1005,10 +1013,10 @@ class ClaudeLockTUI(App):
 
         def picked(v):
             if v == "all":
-                self.run_op(self.ctl.resume_all, sudo=False)
+                self.run_op(all_, sudo=False)
             elif v:
-                self.run_op(self.ctl.resume_session, v, sudo=False)
-        self.push_screen(SessionPicker("Resume a session (Claude is told to continue)", items), picked)
+                self.run_op(one, v, sudo=False)
+        self.push_screen(SessionPicker(title, items), picked)
 
     def action_phone(self) -> None:
         self.push_screen(PhonePair(self.ctl), lambda what: self.run_op(self.ctl.tailscale_on) if what == "tailscale" else None)

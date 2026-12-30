@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 TMP = Path(tempfile.mkdtemp(prefix="claude-lock-remote-"))
 os.environ.update(XDG_STATE_HOME=str(TMP / "state"), XDG_CONFIG_HOME=str(TMP / "config"), CLAUDE_CONFIG_DIR=str(TMP / "claude"),
@@ -215,6 +216,52 @@ for body, code in (({"id": SID, "text": " "}, 409), ({"id": SID, "text": "x" * 2
     got = act("session-send", **body)
     ok(got[0] == code, f"refused: {str(body)[:50]}", got)
 
+print("files with a message")
+
+
+def put(data, name="a.jpg", key="k0k0k0k0", tok=token, size=None):
+    h = http.client.HTTPSConnection("127.0.0.1", srv.server_address[1], timeout=20, context=ssl._create_unverified_context())
+    h.request("POST", "/v1/session/file?" + urlencode({"name": name, "key": key}), data,
+              {"Authorization": f"Bearer {tok}", "Content-Length": str(len(data) if size is None else size)})
+    r = h.getresponse()
+    return r.status, json.loads(r.read())
+
+
+PIC = os.urandom(700_000)
+code, r = put(PIC, "عکس من.jpg")
+there = remote.FILES / "k0k0k0k0" / "عکس من.jpg"
+ok(code == 200 and r["name"] == "عکس من.jpg" and there.read_bytes() == PIC, "a picture arrives byte for byte, larger than any other request", r)
+ok(os.name == "nt" or there.stat().st_mode & 0o77 == 0, "only you can read it")
+ok(put(PIC, "عکس من.jpg")[0] == 200 and len(list(remote.FILES.rglob("*.*"))) == 1, "sent twice, it is there once")
+for name in ("../../../evil.sh", "..\\..\\evil.sh", "/etc/evil.sh"):
+    ok(put(b"x", name, "evil" + str(len(name)))[1]["name"] == "evil.sh", f"a name is never a path: {name}")
+ok([remote._file_name(x) for x in ("a\n- /etc/passwd", "...", "", "CON.txt", "a:b?.txt", "x" * 300 + ".pdf")] ==
+   ["passwd", "file", "file", "_CON.txt", "a_b_.txt", "x" * 120 + ".pdf"], "nor a second line, nor anything Windows cannot store")
+ok(put(b"x", key="../../x")[0] == 400 and put(b"")[0] == 409 and put(b"x", tok="wrong")[0] == 401, "refused: a wrong key, nothing at all, a stranger")
+ok(put(b"", key="toolarge", size=remote.FILE + 1)[0] == 409 and not (remote.FILES / "toolarge").exists(), "refused before it is read: too large")
+h = http.client.HTTPSConnection("127.0.0.1", srv.server_address[1], timeout=20, context=ssl._create_unverified_context())
+h.request("POST", "/v1/session/file?name=half.jpg&key=halfhalf", b"x" * 1000, {"Authorization": f"Bearer {token}", "Content-Length": "5000"})
+until(lambda: list(remote.FILES.glob("*.part")))
+h.close()
+ok(until(lambda: not list(remote.FILES.glob("*.part"))) and not (remote.FILES / "halfhalf").exists(), "half a file leaves nothing behind")
+c.set("busy")
+ok(act("session-send", id=SID, text="", files=["k0k0k0k0"])[0] == 200, "a file needs no words")
+line = state()["queued"]
+ok(line[0]["text"] == "" and line[0]["files"] == [{"id": "k0k0k0k0", "name": "عکس من.jpg"}], "in line: its name, not its path", line)
+act("session-unsend", id=SID, message=line[0]["id"])
+act("session-send", id=SID, text="look at this", files=["k0k0k0k0"])
+act("session-send", id=SID, text="and then that")
+c.set("idle")
+rc, out, err = done(c.hook("listen"))
+ok(rc == 2 and f"look at this\n\n{feed.ATTACHED}\n- {there}\n\nand then that" in err, "Claude is told where it is", err)
+ok(feed._said("Stop hook feedback\n" + err)[1] == "look at this\n\n📎 عکس من.jpg\n\nand then that", "the conversation shows its name", feed._said("hook\n" + err))
+ok("AskUserQuestion" in err.split(":\n\n")[0], "and Claude knows how to get an approval that counts")
+ok(act("session-send", id=SID, text="x", files=["gone00"])[0] == 409 and act("session-send", id=SID, text="x", files=["../../x"])[0] == 400
+   and act("session-send", id=SID, text="x", files="k0k0k0k0")[0] == 400 and act("session-send", id=SID, text="x", files=["k0k0k0k0"] * 11)[0] == 409, "refused: files that are not there, paths, too many")
+os.utime(there.parent, (1, 1))
+remote.Announcer.tidy({})
+ok(not there.exists() and (remote.FILES / "evil16").exists(), "after 30 days it goes, the others stay", list(remote.FILES.iterdir()))
+
 print("questions and approvals")
 QS = [{"question": "Which color?", "header": "Color", "options": [{"label": "Red", "description": "r"}, {"label": "Blue", "description": "b"}]},
       {"question": "Which sizes?", "header": "Size", "multiSelect": True, "options": [{"label": "S"}, {"label": "M"}]}]
@@ -411,7 +458,7 @@ ok(read() == {**BEFORE, "theme": "dark"} and not ctl.cfg.remote_sessions and not
    "on and off in quick succession: off, and nothing else lost", read())
 codes = {n: act(n, id=SID, text="x", ask="ask-000000000000", yes=True, folder=WORK, message="1-a")[0] for n in
          ("session-send", "session-unsend", "session-answer", "session-stop", "session-move", "session-open", "session-new")}
-ok(set(codes.values()) == {409} and call("GET", f"/v1/session?id={SID}")[0] == 409 and call("GET", "/v1/session/start")[0] == 409, "nothing gets through", codes)
+ok(put(b"x", key="offoff")[0] == 409 and set(codes.values()) == {409} and call("GET", f"/v1/session?id={SID}")[0] == 409 and call("GET", "/v1/session/start")[0] == 409, "nothing gets through", codes)
 
 c.end()
 srv.shutdown()
