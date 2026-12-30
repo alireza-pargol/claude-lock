@@ -168,6 +168,7 @@ class FakeApi extends Api {
   ApiError? fails;
   final List<(String, Map<String, dynamic>)> done = [];
   final FakeSession session = FakeSession();
+  Map? tailscale; // null: an older computer
   final Map<String, Map> says = {}; // what an action answers
 
   @override
@@ -189,6 +190,7 @@ class FakeApi extends Api {
     }
     if (path.startsWith('/v1/session')) return session.get(path);
     if (path == '/v1/status') return st;
+    if (path == '/v1/tailscale') return tailscale ?? (throw ApiError('unknown path', code: 404));
     if (path == '/v1/profiles') {
       return jsonDecode('[{"id":28,"name":"Frankfurt","group":"Main","proto":"VLESS","server":"203.0.113.7","current":true},'
           '{"id":3,"name":"Paris","group":"Main","proto":"VLESS","server":"203.0.113.8","current":false},'
@@ -224,8 +226,12 @@ class FakeApi extends Api {
 
 class FakeChecks extends PhoneChecks {
   static final List<String> opened = [];
-  const FakeChecks({this.apps = const [], this.vpn = true, this.result = Leak.safe, this.country = 'DE'});
+  const FakeChecks({this.all, this.error, this.apps = const [], this.vpn = true, this.result = Leak.safe, this.country = 'DE'});
   final List<VpnApp> apps;
+  final bool? all;
+  final String? error; // why claude.ai is not reached
+  @override
+  Future<bool?> carriesAll() async => all;
   @override
   bool get canOpenVpn => true;
   @override
@@ -239,7 +245,7 @@ class FakeChecks extends PhoneChecks {
   final String country;
   @override
   Future<Exit> exit(String domain) async =>
-      domain == 'clau.de' ? const Exit(error: 'No answer in time') : Exit(ip: '203.0.113.9', country: country, colo: 'FRA');
+      error != null ? Exit(error: error) : domain == 'clau.de' ? const Exit(error: 'No answer in time') : Exit(ip: '203.0.113.9', country: country, colo: 'FRA');
   @override
   Future<bool> vpnOn() async => vpn;
   @override

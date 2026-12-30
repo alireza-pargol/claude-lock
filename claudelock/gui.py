@@ -19,7 +19,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import remote, sessions, system, usage  # noqa: E402
+from . import remote, sessions, system, tailnet, usage  # noqa: E402
 from . import traymenu  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
@@ -881,6 +881,15 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.sw_control.connect("notify::active", lambda sw, _p: self.updating or self.act(
             self.ctl.phone_control, sw.get_active(), intent={"control": sw.get_active()}))
         self.g_phone.add(self.sw_control)
+        self.r_tail = Adw.ActionRow(title=tailnet.TITLE, subtitle=tailnet.HELP, activatable=True)
+        self.r_tail.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
+        self.b_tail = badge("…")
+        self.b_tail.set_visible(False)
+        self.r_tail.add_suffix(self.b_tail)
+        self.r_tail.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.r_tail.connect("activated", lambda *_: self.tailscale_dialog())
+        self.g_phone.add(self.r_tail)
+        self.tail_at = 0.0
         self.dev_rows: list = []
         self.dev_key = None
         return self.g_phone
@@ -888,7 +897,96 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
     def render_phone(self):
         threading.Thread(target=lambda: GLib.idle_add(self._show_phone, self.ctl.phone_status()), daemon=True).start()
 
+    def render_tailscale(self, then=None):
+        """Asks Tailscale itself, so not with every refresh of the window."""
+        self.tail_at = time.monotonic()
+
+        def work():
+            d = self.ctl.tailscale_status()
+            GLib.idle_add(self._show_tailscale, d)
+            if then:
+                GLib.idle_add(then, d)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_tailscale(self, d):
+        self.r_tail.set_subtitle(GLib.markup_escape_text(d["busy"] or d["summary"]))
+        self.b_tail.set_visible(d["state"] == "on")
+        self.b_tail.set_label("ready" if d["ready"] else "connected")
+        self.b_tail.set_css_classes(["badge", "green" if d["ready"] else "blue"])
+        return False
+
+    def tailscale_dialog(self):
+        dlg = Adw.Dialog(title=tailnet.TITLE, content_width=480, content_height=720)   # the steps arrive later: it would open too small
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=8, margin_bottom=24, margin_start=20, margin_end=20)
+        info = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, label="Checking…")
+        box.append(info)
+        group = Adw.PreferencesGroup()
+        box.append(group)
+        go = Gtk.Button(label="Set up", halign=Gtk.Align.CENTER, visible=False)
+        go.add_css_class("suggested-action")
+        go.add_css_class("pill")
+        go.connect("clicked", lambda *_: start())
+        box.append(go)
+        off = Gtk.Button(label="Stop sending the phone through this computer", halign=Gtk.Align.CENTER, visible=False)
+        off.add_css_class("flat")
+        off.connect("clicked", lambda *_: (off.set_sensitive(False), self.act(self.ctl.tailscale_off)))
+        box.append(off)
+        tv.set_content(Gtk.ScrolledWindow(child=box, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        dlg.set_child(tv)
+        have = {"key": None, "rows": [], "open": True, "busy": False}
+
+        def start():
+            if have["busy"]:
+                self.ctl.tailscale_cancel()
+            else:
+                self.act(self.ctl.tailscale_on)
+            go.set_sensitive(False)
+            GLib.timeout_add(700, lambda: refresh() and False)
+
+        def show(d):
+            if not have["open"]:
+                return False
+            have["busy"] = bool(d["busy"])
+            info.set_label(d["busy"] or d["summary"])
+            go.set_visible(bool(d["button"] or d["busy"]))
+            go.set_label("Cancel" if d["busy"] else d["button"] or "Set up")
+            go.set_sensitive(True)
+            off.set_visible(d["offered"] and not d["busy"])
+            off.set_sensitive(True)
+            if have["key"] != d["steps"]:
+                have["key"] = d["steps"]
+                for r in have["rows"]:
+                    group.remove(r)
+                have["rows"] = []
+                for s in d["steps"]:
+                    r = Adw.ActionRow(title=GLib.markup_escape_text(s["title"]), subtitle=GLib.markup_escape_text(s["text"]))
+                    icon = Gtk.Image(icon_name="object-select-symbolic" if s["done"] else "content-loading-symbolic",
+                                     tooltip_text="Done" if s["done"] else "Still to do")
+                    icon.add_css_class("success" if s["done"] else "dim-label")
+                    r.add_prefix(icon)
+                    if s["url"] and s["key"] != "install":
+                        b = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+                        b.connect("clicked", lambda _b, u=s["url"]: Gtk.UriLauncher(uri=u).launch(self, None, None))
+                        r.add_suffix(b)
+                    group.add(r)
+                    have["rows"].append(r)
+            return False
+
+        def refresh():
+            if have["open"]:
+                self.render_tailscale(show)
+            return have["open"]                        # the ticks set themselves while the browser is in front
+
+        dlg.connect("closed", lambda *_: have.update(open=False))
+        dlg.present(self)
+        refresh()
+        GLib.timeout_add_seconds(3, refresh)
+
     def _show_phone(self, d):
+        if time.monotonic() - self.tail_at > 60:
+            self.render_tailscale()
         self.updating = True
         try:
             self.sw_phone.set_active(d["enabled"])

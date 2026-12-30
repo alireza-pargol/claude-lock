@@ -18,7 +18,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, remote, sessions, system, traymenu, usage
+from . import __version__, config, remote, sessions, system, tailnet, traymenu, usage
 from .config import CONFIG_FILE, STATE_DIR
 from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
@@ -139,6 +139,63 @@ class ProfileDialog(QDialog):
     def picked(self, p) -> None:
         self.accept()
         QTimer.singleShot(0, lambda: self.on_pick(p))
+
+
+class TailscaleDialog(QDialog):
+    """The steps of tailnet.py; they tick themselves off while the browser is in front."""
+
+    def __init__(self, win: Window):
+        super().__init__(win)
+        self.win, self.steps, self.busy = win, None, False
+        self.setWindowTitle(tailnet.TITLE)
+        self.setFixedWidth(480)
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(24, 18, 24, 22)
+        self.v.setSpacing(14)
+        self.info = label("Checking…", "", True)
+        self.v.addWidget(self.info)
+        self.group: Group | None = None
+        self.go = button("Set up", self.start, "go")
+        self.go.hide()
+        self.v.addWidget(self.go, 0, Qt.AlignmentFlag.AlignCenter)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(3000)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.win.render_tailscale(self.show_state)
+
+    def start(self) -> None:
+        self.go.setEnabled(False)
+        if self.busy:
+            self.win.ctl.tailscale_cancel()
+        else:
+            self.win.act(self.win.ctl.tailscale_on)
+        QTimer.singleShot(700, self.refresh)
+
+    def show_state(self, d: dict) -> None:
+        self.busy = bool(d["busy"])
+        self.info.setText(d["busy"] or d["summary"])
+        self.go.setVisible(bool(d["button"] or d["busy"]))
+        self.go.setText("Cancel" if d["busy"] else d["button"])
+        self.go.setEnabled(True)
+        if self.steps == d["steps"]:
+            return
+        self.steps = d["steps"]
+        if self.group:
+            self.v.removeWidget(self.group)
+            self.group.deleteLater()
+        self.group = Group("Steps")
+        for s in d["steps"]:
+            more = [button("Open", lambda _c=False, u=s["url"]: system.open_url(u), "flat")] if s["url"] and s["key"] != "install" else []
+            self.group.rows.add(Row(s["title"], s["text"], "", *more, Badge("done", "green") if s["done"] else Badge("to do", "amber")))
+        self.v.insertWidget(1, self.group)
+        self.adjustSize()
+
+    def done(self, r: int) -> None:
+        self.timer.stop()
+        super().done(r)
 
 
 class PairDialog(QDialog):
@@ -605,6 +662,11 @@ class Window(traymenu.Actions, QMainWindow):
                                   on_click=self.pair_dialog))
         self.sw_control = self.g_phone.rows.add(SwitchRow(
             remote.TITLE, remote.HELP, "terminal", lambda on: self.act(self.ctl.phone_control, on, intent={"control": on})))
+        self.b_tail = Badge("…")
+        self.b_tail.hide()
+        self.r_tail = self.g_phone.rows.add(Row(tailnet.TITLE, tailnet.HELP, "network", self.b_tail, Glyph("next", 12),
+                                                on_click=self.tailscale_dialog))
+        self.tail_at = 0.0
         return self.g_phone
 
     def build_telegram(self) -> QWidget:
@@ -1135,7 +1197,25 @@ class Window(traymenu.Actions, QMainWindow):
             self.later(self._show_phone, d)
         threading.Thread(target=work, daemon=True).start()
 
+    def render_tailscale(self, then=None) -> None:
+        """Asks Tailscale itself, so not with every refresh of the window."""
+        self.tail_at = time.monotonic()
+
+        def work():
+            d = self.ctl.tailscale_status()
+            self.later(self._show_tailscale, d)
+            if then:
+                self.later(then, d)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_tailscale(self, d: dict) -> None:
+        self.r_tail.set_sub(d["busy"] or d["summary"])
+        self.b_tail.setVisible(d["state"] == "on")
+        self.b_tail.set(*(("ready", "green") if d["ready"] else ("connected", "blue")))
+
     def _show_phone(self, d: dict) -> None:
+        if time.monotonic() - self.tail_at > 60:
+            self.render_tailscale()
         self.sw_phone.set(self.intent.get("phone", d["enabled"]))
         self.sw_control.set(self.intent.get("control", d["control"]["on"]))
         self.sw_control.set_sub(remote.MISSING if d["control"]["on"] and not d["control"]["ready"] else remote.HELP)
@@ -1381,6 +1461,9 @@ class Window(traymenu.Actions, QMainWindow):
             if Ask(self, f"Switch Claude to {p.name}?", body, "Switch").exec():
                 self.act(self.ctl.set_profile, p.id)
         ProfileDialog(self, self.current(), picked).exec()
+
+    def tailscale_dialog(self) -> None:
+        TailscaleDialog(self).exec()
 
     def pair_dialog(self) -> None:
         PairDialog(self).exec()

@@ -274,13 +274,29 @@ The phone talks **straight to your computer** over HTTPS on port 8743 — no clo
 computer's certificate is pinned from the QR code, each phone gets its own token (kept only as a
 hash on the computer, in the Keystore / Keychain on the phone), and *Phone* lists the paired
 phones with *Remove*. At home both just need the same network (the computer on your phone's
-hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. On the computer: `sudo tailscale up`,
-and sign in. Android runs one VPN at a time, so Tailscale and Throne take turns there; while Throne is the
-*always-on* VPN, Tailscale cannot start. To give the phone Throne's route all the same, let it go out through the
-computer: `sudo tailscale set --advertise-exit-node`, allow it in Tailscale's admin console, choose the computer
-under *Exit node* on the phone, and add a public DNS server with *Use with exit node* in the console (the lock
-blocks Claude's names in the computer's own). The kill-switch covers the phone too. Actions that need
+hotspot works too); outside, set up [Tailscale](#outside-home-and-the-computers-route-tailscale).
+Actions that need
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
+
+### Outside home, and the computer's route: Tailscale
+
+*Phone → Tailscale → Set up* on the computer (or `claude-lock tailscale on`; TUI: `m`) installs
+[Tailscale](https://tailscale.com), opens its sign-in page and offers this computer to your phone as *exit node*:
+the phone then goes out through the computer, with the same route and the same kill-switch. The window lists every
+step and ticks it off by itself. Two of them only you can do, in Tailscale's console, and the right page opens
+for them: allowing the exit node, and a DNS server with *Use with exit node* (the lock blocks Claude's names in the
+computer's own). Throne has to run in TUN mode.
+
+On the phone install Tailscale, sign in with the same account and choose the computer under *Exit node*. *This
+phone → Go out through the computer* checks each step, up to where Claude really comes out.
+
+- Everything on the phone then takes that way, Telegram and browser included, and the computer has to stay on. When
+  it is gone: *Exit node → None* in Tailscale, or your own VPN app.
+- Android runs one VPN at a time, so Tailscale and Throne on the phone take turns; while Throne is the *always-on*
+  VPN, Tailscale cannot start.
+- A Windows computer can be reached from anywhere, but does not pass on its route yet.
+- `claude-lock tailscale off` (or *Stop sending the phone through this computer*) takes the offer back; reaching the
+  computer keeps working.
 
 ### Sessions from the phone
 
@@ -410,6 +426,7 @@ claude-lock usage [-d 7] [--json]  tokens per day and per project
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
+claude-lock tailscale [on|off]      reach this computer from anywhere, and let the phone use its route
 claude-lock phone control on | off   let paired phones read, answer, write to and start Claude sessions
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
 claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
@@ -566,6 +583,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
+~/.local/share/claude-lock/venv/bin/python tests/test_tailnet.py   # the Tailscale button, with a pretend Tailscale
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux
 sudo python3 tests/test_killswitch.py    # the firewall rules, in network namespaces of its own

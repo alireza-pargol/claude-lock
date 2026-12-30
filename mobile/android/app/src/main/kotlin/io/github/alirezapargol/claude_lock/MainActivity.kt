@@ -42,6 +42,7 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 }
                 "vpnActive" -> result.success(networks().any { it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) })
+                "vpnCarriesAll" -> result.success(vpnCarriesAll())
                 "hasNetwork" -> result.success(networks().any {
                     !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 })
@@ -145,6 +146,14 @@ class MainActivity : FlutterFragmentActivity() {
             .filter { it.packageName != packageName && packageManager.getLaunchIntentForPackage(it.packageName) != null }
             .map { mapOf("name" to packageManager.getApplicationLabel(it).toString(), "package" to it.packageName) }
             .sortedBy { it["name"]!!.lowercase() }
+
+    /** Tailscale without an exit node carries only its own network. Null: no VPN is on. */
+    @Suppress("DEPRECATION")
+    private fun vpnCarriesAll(): Boolean? {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val vpns = cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+        return if (vpns.isEmpty()) null else vpns.any { n -> cm.getLinkProperties(n)?.routes?.any { it.isDefaultRoute } == true }
+    }
 
     @Suppress("DEPRECATION") // allNetworks: the only way to see them all at once, without a callback
     private fun networks(): List<NetworkCapabilities> {

@@ -4,14 +4,17 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'api.dart';
 import 'phone_checks.dart';
 import 'store.dart';
+import 'through.dart';
 import 'widgets.dart';
 
 class PhoneTab extends StatefulWidget {
-  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit});
+  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit, this.computerIp, this.api});
   final PhoneChecks checks;
-  final String? computerExit; // the country Claude leaves from on the paired computer
+  final String? computerExit, computerIp; // the country and address Claude leaves from on the paired computer
+  final Api? api; // that computer; null when none is paired
   @override
   State<PhoneTab> createState() => _PhoneTabState();
 }
@@ -20,7 +23,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
   Map<String, dynamic> rules = const {};
   Exit? main;
   Map<String, Exit> routes = {};
-  bool? vpn;
+  bool? vpn, carriesAll;
   Leak? leak;
   final Set<String> running = {};
 
@@ -85,7 +88,10 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
 
   Future<void> _all() => Future.wait([
         _step('main', () async => main = await widget.checks.exit('claude.ai')),
-        _step('vpn', () async => vpn = await widget.checks.vpnOn()),
+        _step('vpn', () async {
+          vpn = await widget.checks.vpnOn();
+          carriesAll = await widget.checks.carriesAll();
+        }),
       ]);
 
   Future<void> _routes() => _step('routes', () async {
@@ -124,13 +130,13 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final e = main, busy = running.contains('main'), bad = _blocked(e?.country);
-    final level = busy || e == null ? 'busy' : !e.reached || bad ? 'bad' : vpn == false ? 'warn' : 'ok';
-    final other = widget.computerExit;
+    final level = busy || e == null ? 'busy' : !e.reached || bad ? 'bad' : vpn == false || carriesAll == false ? 'warn' : 'ok';
+    final other = widget.computerExit, around = vpn == true && carriesAll == false;
     return RefreshIndicator(
       onRefresh: _all,
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
         StatusHero(
-          action: vpn == false && widget.checks.canOpenVpn
+          action: (vpn == false || around) && widget.checks.canOpenVpn
               ? HeroButton('Open my VPN app', Icons.power_settings_new_rounded, running.contains('open') ? null : _openVpn)
               : null,
           level: level,
@@ -142,7 +148,9 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
                       ? 'Wrong country'
                       : vpn == false
                           ? 'VPN is off'
-                          : 'Claude route OK',
+                          : around
+                              ? 'Not through the VPN'
+                              : 'Claude route OK',
           detail: busy || e == null
               ? ''
               : !e.reached
@@ -151,7 +159,9 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
                       ? 'Claude on this phone comes out in ${e.country}, a blocked region. Switch the profile in your VPN app.'
                       : vpn == false
                           ? 'Claude on this phone uses your real address (${e.country ?? '?'}).'
-                          : 'Claude on this phone comes out in ${e.country ?? 'an unknown country'}',
+                          : around
+                              ? 'The VPN that is on carries only its own network, so Claude uses your real address (${e.country ?? '?'}).'
+                              : 'Claude on this phone comes out in ${e.country ?? 'an unknown country'}',
           chips: [
             if (e?.ip != null) e!.ip!,
             if (vpn != null) vpn! ? 'VPN on' : 'VPN off',
@@ -161,6 +171,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
             onPressed: running.isEmpty ? _all : null, icon: const Icon(Icons.refresh_rounded), label: const Text('Check again')),
+        if (widget.api != null) ThroughComputer(api: widget.api!, checks: widget.checks, exitIp: widget.computerIp),
         const Section(
           title: 'Lock this phone',
           subtitle: 'Phones do not let one app control another, so the lock lives in your VPN app. '

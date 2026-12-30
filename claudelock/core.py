@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, learn, remote, sessions, system, telegram, tokens, usage
+from . import config, files, learn, remote, sessions, system, tailnet, telegram, tokens, usage
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -30,6 +30,7 @@ KIND_NAME = {"wifi": "Wi-Fi", "ethernet": "LAN"}
 MAINTENANCE = STATE_DIR / "maintenance"        # watchdog holds fire while this is fresh
 OP_STATE = STATE_DIR / "op.json"               # the action running right now, for every UI
 OP_LOCK = STATE_DIR / "op.lock"
+TAILSCALE_STATE = STATE_DIR / "tailscale.json"  # setting it up right now: what it is doing
 OPS_DIR = STATE_DIR / "ops"                     # one result file per background action
 # actions the UIs may start in the background (claude-lock op …)
 OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitch_off", "set_profile", "sync",
@@ -37,7 +38,7 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
        "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
        "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
-       "backups_auto", "send_report", "phone_control"}
+       "backups_auto", "send_report", "phone_control", "tailscale_on", "tailscale_off"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -288,6 +289,14 @@ def snapshot_json(s: Snapshot) -> dict:
 def _main_thread() -> bool:
     import threading
     return threading.current_thread() is threading.main_thread()
+
+
+def _tailscale_busy() -> dict | None:
+    try:
+        d = json.loads(files.read_text(TAILSCALE_STATE))
+        return d if system.pid_alive(d["pid"]) and time.time() - d["at"] < 1200 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _op_busy() -> dict | None:
@@ -904,6 +913,38 @@ class Controller:
             raise OpError(f"No paired device {dev_id}")
         event("phone", f"Removed device {dev_id}")
         return "Device removed: its token no longer works"
+
+    # ---------- Tailscale ----------
+    def tailscale_status(self) -> dict:
+        b = _tailscale_busy()
+        return {**tailnet.status(self.cfg), "busy": b["msg"] if b else ""}
+
+    def tailscale_on(self, progress: Progress = _noop) -> str:
+        """Install, sign in, offer the route: whatever is still missing. Signing in can take minutes, so this does
+        not hold the lock of the other actions: the watchdog has to be able to switch profiles meanwhile."""
+        if _tailscale_busy():
+            raise OpError("Tailscale is being set up already")
+
+        def report(msg: str) -> None:
+            files.write_text(TAILSCALE_STATE, json.dumps({"msg": msg, "pid": os.getpid(), "at": time.time()}))
+            progress(msg)
+
+        try:
+            msg = tailnet.turn_on(self.cfg, report, system.open_url)
+        finally:
+            files.unlink(TAILSCALE_STATE)
+        event("phone", msg)
+        return msg
+
+    def tailscale_off(self, progress: Progress = _noop) -> str:
+        msg = tailnet.turn_off()
+        event("phone", msg)
+        return msg
+
+    @staticmethod
+    def tailscale_cancel() -> bool:
+        b = _tailscale_busy()
+        return bool(b) and system.interrupt(b["pid"])
 
     # ---------- Telegram ----------
     def telegram_status(self, check: bool = False) -> dict:

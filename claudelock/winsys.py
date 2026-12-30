@@ -21,7 +21,7 @@ from . import system, winadmin, winapi, winproc
 __all__ = [
     "CURL", "HOSTS", "HOSTS_NAME", "KS_LABEL", "KS_TOOL", "KS_BY", "run", "self_cmd", "pid_alive", "proc_state",
     "proc_cwd", "proc_started", "proc_signal", "lock_fd", "unlock_fd", "arm_cancel", "interrupt", "spawn", "sudo",
-    "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "svc",
+    "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "open_url", "svc",
     "svc_active", "svc_enabled", "svc_register", "links", "iface_up", "vpn_ips", "phone_port", "no_conns_note", "default_iface",
     "sockets_to", "link_up", "nm_connection", "nm_metrics", "nm_set_metric", "direct_sockets", "killswitch_apply",
     "killswitch_remove", "killswitch_active", "killswitch_current", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
@@ -259,6 +259,14 @@ if (-not (Test-Path "HKCU:\Software\Classes\AppUserModelId\$id")) {
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show(
   (New-Object Windows.UI.Notifications.ToastNotification $x))
 """
+
+
+def open_url(url: str) -> None:
+    if url.startswith("https://"):
+        try:
+            os.startfile(url)
+        except OSError:
+            pass
 
 
 def notify(title: str, body: str, urgent: bool = True) -> None:

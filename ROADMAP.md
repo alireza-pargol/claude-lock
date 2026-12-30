@@ -1,0 +1,46 @@
+# Roadmap
+
+What comes next, in order. Every step works on Linux, Windows and the phone app, or says on the screen why it
+does not on one of them. A step is done when it has tests, was tried on a real phone, and is in the README.
+
+Rules for all of them:
+
+- Whatever could weaken the lock is switched on at the computer only, never from a phone.
+- Nothing is guessed: every step the app asks for is one it can check, and it shows the result by itself.
+- When something breaks, the way back is on the same screen.
+
+## 1. Tailscale with one button (1.7.0)
+
+Reach the computer from anywhere, and let the phone use the computer's route, without a terminal.
+
+- One button on the computer: installs Tailscale, signs in, offers the computer as exit node. The two things only
+  Tailscale's console can do open in the browser on the right page, and get their tick by themselves.
+- The phone app has the other half: app installed, computer reachable, exit node chosen, Claude's route tested.
+- Checks that Throne runs in TUN mode and that the kill-switch covers the phone.
+- Windows: reaching the computer. No exit node there yet: the Windows kill-switch would also stop Claude on the
+  phone while Throne is up, so that rule has to learn the difference first.
+
+## 2. Tasks for a project, from the phone (1.8.0)
+
+Find a project on the computer, hand it a task, see the result.
+
+- **Find**: search the folders below the ones you chose on the computer (projects are folders with `.git`,
+  `package.json`, `pyproject.toml`, `pubspec.yaml` …), latest first, with branch, last commit and unsaved changes.
+- **Give**: a task in your own words or from a template, now or in line after the one that runs. A new
+  session in that folder, or the next message for one that is open. Optionally on a branch or worktree of its own, so
+  that several tasks do not get in each other's way.
+- **Follow**: waiting, running, needs you, done, failed. One notification when it needs you and one when it is done.
+- **Control**: how many at the same time, which folders, stop all. Nothing starts while the route is down.
+- A folder Claude Code does not trust yet has to be trusted at the computer once.
+
+## 3. See and approve the changes (1.9.0)
+
+- The changes of a session or task as a diff per file, on the phone; commit, or put a file back.
+- Ready-made prompts of your own, for tasks and messages; dictation with the phone's own speech recognition.
+
+## 4. The phone on its own feet
+
+- The computer or Throne is gone while the phone goes out through it: the phone says so at once, and which button
+  brings back its own route.
+- Find out why ordinary sites stay silent on the phone when Throne on the computer is closed, then fix or say so.
+- An exit node on Windows.

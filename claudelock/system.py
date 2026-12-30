@@ -250,6 +250,18 @@ def kill_claude() -> int:
     return len(pids)
 
 
+def open_url(url: str) -> None:
+    """In the browser of the person at the screen; nothing happens without one (the address is also in the text)."""
+    env = {**os.environ, **desktop_env()}
+    if not url.startswith("https://") or not shutil.which("xdg-open") or not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        subprocess.Popen(["xdg-open", url], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
 def notify(title: str, body: str, urgent: bool = True) -> None:
     if shutil.which("notify-send"):
         run(["notify-send", "-u", "critical" if urgent else "normal", "-a", "Claude Lock",

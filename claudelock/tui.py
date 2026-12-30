@@ -274,7 +274,7 @@ class TelegramSetup(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class PhonePair(ModalScreen[bool]):
+class PhonePair(ModalScreen[bool | str]):
     def __init__(self, ctl: Controller):
         super().__init__()
         self.ctl = ctl
@@ -286,13 +286,31 @@ class PhonePair(ModalScreen[bool]):
             yield Input("My phone", id="ph-name")
             yield Static("", id="ph-qr")
             yield Static("", id="ph-control")
+            yield Static("Tailscale: checking…", id="ph-tail")
             with Horizontal(id="dlg-buttons"):
                 yield Button("Close", id="no")
                 yield Button("…", id="control", disabled=True)
+                yield Button("Set up Tailscale", id="tail", disabled=True)
                 yield Button("Show QR code", id="yes", variant="primary")
 
     def on_mount(self) -> None:
         self.show_control()
+        self.ask_tailscale()
+        self.set_interval(3, self.ask_tailscale)
+
+    @work(thread=True, exclusive=True, group="tail")
+    def ask_tailscale(self) -> None:
+        d = self.ctl.tailscale_status()
+        if self.is_attached:
+            self.app.call_from_thread(self.show_tailscale, d)
+
+    def show_tailscale(self, d: dict) -> None:
+        t = Text(f"Tailscale: {d['busy'] or d['summary']}", style="dim")
+        for s in d["steps"]:
+            t.append(f"\n {'✓' if s['done'] else '·'} {s['title']}" + (f"\n     {s['text']}" if s["text"] else "")
+                     + (f"\n     {s['url']}" if s["url"] else ""))
+        self.query_one("#ph-tail", Static).update(t)
+        self.query_one("#tail", Button).disabled = not d["button"] or bool(d["busy"])
 
     def show_control(self, note: str = "") -> None:
         st = remote.status(self.ctl.cfg)
@@ -315,6 +333,8 @@ class PhonePair(ModalScreen[bool]):
     def pressed(self, e: Button.Pressed) -> None:
         if e.button.id == "no":
             self.dismiss(True)
+        elif e.button.id == "tail":
+            self.dismiss("tailscale")
         elif e.button.id == "control":
             e.button.disabled = True
             self.set_control(not remote.status(self.ctl.cfg)["ready"])
@@ -818,6 +838,8 @@ class ClaudeLockTUI(App):
             self.query_one("#busy", Static).update("⟳ Cancelling… (Throne is put back up)")
             if self.snap:
                 self.render_snap(self.snap)
+        elif self.ctl.tailscale_cancel():
+            self.query_one("#busy", Static).update("⟳ Cancelling…")
         else:
             self.notify("Nothing to cancel")
 
@@ -989,7 +1011,7 @@ class ClaudeLockTUI(App):
         self.push_screen(SessionPicker("Resume a session (Claude is told to continue)", items), picked)
 
     def action_phone(self) -> None:
-        self.push_screen(PhonePair(self.ctl))
+        self.push_screen(PhonePair(self.ctl), lambda what: self.run_op(self.ctl.tailscale_on) if what == "tailscale" else None)
 
     def action_telegram(self) -> None:
         self.push_screen(TelegramSetup(self.ctl), lambda changed: changed and self.poll())

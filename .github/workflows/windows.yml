@@ -36,6 +36,11 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_remote.py'
+      - name: Tests of the Tailscale button
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_tailnet.py'
       - name: Install over it, run it, uninstall
         shell: pwsh
         run: |

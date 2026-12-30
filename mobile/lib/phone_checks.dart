@@ -85,6 +85,24 @@ class PhoneChecks {
           VpnApp(a['name'].toString(), a['package'].toString()),
       ];
 
+  /// Whether that VPN app is on this phone. Null: this phone does not tell (iOS).
+  Future<bool?> hasApp(String package) async {
+    try {
+      return (await vpnApps()).any((a) => a.package == package);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// Whether the VPN takes everything, or only its own network (Tailscale without an exit node). Null: no VPN, or iOS.
+  Future<bool?> carriesAll() async {
+    try {
+      return await _system.invokeMethod<bool>('vpnCarriesAll');
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<void> openApp(String package) => _system.invokeMethod('openApp', package);
 
   Future<void> openVpnSettings() => _system.invokeMethod('openVpnSettings');

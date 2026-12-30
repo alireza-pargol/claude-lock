@@ -8,6 +8,7 @@ import 'package:claude_lock/main.dart';
 import 'package:claude_lock/model.dart';
 import 'package:claude_lock/overview.dart';
 import 'package:claude_lock/phone.dart';
+import 'package:claude_lock/through.dart';
 import 'package:claude_lock/phone_checks.dart';
 import 'package:claude_lock/sessions.dart';
 import 'package:claude_lock/widgets.dart';
@@ -189,6 +190,46 @@ void main() {
     expect(FakeChecks.opened, ['c.d', 'settings']);
     await show(t, const PhoneTab(key: ValueKey(3), checks: FakeChecks()), height: 1500);
     expect(find.text('Open my VPN app'), findsNothing);
+  });
+
+  testWidgets('this phone: through the computer, step by step', (t) async {
+    const app = [VpnApp('Tailscale', tailscaleApp)];
+    Map tail({String? missing, bool exit = true}) => {
+          'installed': true, 'state': 'on', 'ip': '100.64.0.2', 'exit': exit, 'offered': true, 'ready': missing == null, 'busy': '',
+          'steps': [
+            for (final k in ['install', 'login', if (exit) 'allow', 'phone']) {'key': k, 'title': 'Step $k', 'done': k != missing, 'text': ''},
+          ],
+        };
+    var n = 0;
+    Future<void> look(Map? says, FakeChecks c, {String exitIp = '203.0.113.9', ApiError? fails}) {
+      final api = FakeApi()..tailscale = says..fails = fails;
+      return show(t, PhoneTab(key: ValueKey(n++), api: api, checks: c, computerIp: exitIp), height: 2400);
+    }
+
+    await look(null, const FakeChecks());
+    expect(find.textContaining('Update Claude Lock on the computer first'), findsOneWidget);
+    await look(tail(missing: 'allow'), const FakeChecks(all: false, apps: app));
+    expect(find.textContaining('Phone → Tailscale: Step allow'), findsOneWidget);
+    expect(find.textContaining('Exit node → this computer'), findsOneWidget);
+    expect(find.text('Not through the VPN'), findsOneWidget);
+    await shoot(t, 'phone-through-open');
+    await look(tail(), const FakeChecks(all: true, apps: app));
+    expect(find.textContaining('like on the computer'), findsOneWidget);
+    expect(find.text('Claude route OK'), findsOneWidget);
+    await shoot(t, 'phone-through-ready');
+    FakeChecks.opened.clear();
+    await t.tap(find.text('Open Tailscale'));
+    await t.pumpAndSettle();
+    expect(FakeChecks.opened, [tailscaleApp]);
+    await look(tail(), const FakeChecks(all: true, apps: app), exitIp: '198.51.100.1');
+    expect(find.textContaining('Is this computer the exit node?'), findsOneWidget);
+    await look(tail(), const FakeChecks(all: true, apps: app, error: 'No address associated with hostname'));
+    expect(find.textContaining('add Cloudflare'), findsOneWidget);
+    await look(tail(exit: false), const FakeChecks(all: false, apps: app));
+    expect(find.text('Only reaching it, for now'), findsOneWidget);
+    await look(null, const FakeChecks(all: true, apps: app, error: 'No answer in time'), fails: ApiError('No answer'));
+    expect(find.textContaining('The computer is gone'), findsOneWidget);
+    await shoot(t, 'phone-through-gone');
   });
 
   testWidgets('sessions: one or all, never by accident', (t) async {

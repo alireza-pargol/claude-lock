@@ -25,9 +25,9 @@ except ImportError:          # plain output without rich
     console = None
 
 
-def p(msg: str = "") -> None:
+def p(msg: str = "", **kw) -> None:
     if console:
-        console.print(msg)
+        console.print(msg, **kw)
     else:
         import re
         print(re.sub(r"\[/?[a-z ]+\]", "", msg))
@@ -293,6 +293,10 @@ def main(argv=None) -> None:
     ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair", "control"])
     ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id · control on|off: let paired phones "
                                            "read, answer, write to and start Claude sessions")
+    ts = sub.add_parser("tailscale", help="reach this computer from anywhere, and let the phone use its route")
+    ts.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"],
+                    help="on: install, sign in, offer the route · off: the phone no longer goes out through here")
+    ts.add_argument("--json", action="store_true")
     sub.add_parser("serve", help=argparse.SUPPRESS)
     op = sub.add_parser("op", help=argparse.SUPPRESS)          # a background action started by a UI
     op.add_argument("oid")
@@ -559,7 +563,7 @@ def main(argv=None) -> None:
             p("\n Scan this with the Claude Lock app on the phone (it is shown only once):\n")
             print(qr_text(d["uri"]))
             p(f"\n [dim]addresses {', '.join(d['hosts'])} · port {d['port']} · device {d['device']['id']}[/]")
-            p(" [dim]Outside home the phone needs a way back here: Tailscale (or another VPN between them).[/]\n")
+            p(" [dim]Outside home the phone needs a way back here: claude-lock tailscale on[/]\n")
             return
         if a.action == "control" and a.arg:
             if a.arg not in ("on", "off"):
@@ -581,6 +585,19 @@ def main(argv=None) -> None:
         if not d["devices"]:
             p("  [dim]no phone paired: claude-lock phone pair \"My phone\"[/]")
         p()
+    elif a.cmd == "tailscale":
+        if a.action != "status":
+            run_action(c.tailscale_on if a.action == "on" else c.tailscale_off)
+        d = c.tailscale_status()
+        if a.json:
+            return print(json.dumps(d, indent=2, ensure_ascii=False))
+        p(f"\n Tailscale  {'[green]●[/]' if d['ready'] else '[yellow]○[/]'} {d['busy'] or d['summary']}")
+        for s in d["steps"]:
+            p(f"  {'[green]✓[/]' if s['done'] else '[yellow]·[/]'} {s['title']}" + (f"\n      [dim]{s['text']}[/]" if s["text"] else ""))
+            if s["url"]:
+                p(f"      {s['url']}", soft_wrap=True)
+        p("\n [dim]" + ("claude-lock tailscale on does what it can and opens the page for the rest" if not d["ready"] else
+                        "claude-lock tailscale off stops the phone from going out through here" if d["offered"] else "") + "[/]\n")
     elif a.cmd == "update":
         sys.exit(do_update(a.check))
     elif a.cmd == "op":

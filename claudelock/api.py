@@ -338,6 +338,12 @@ def make_handler(ctl, fails: _Fails):
                         "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
                 if u.path == "/v1/devices":
                     return self._send(200, ctl.phone_status()["devices"])
+                if u.path == "/v1/tailscale":
+                    # setting it up stays at the computer, so without the links: the one to sign in would let
+                    # whoever opens it put this computer into a network of theirs
+                    d = ctl.tailscale_status()
+                    return self._send(200, {**{k: d[k] for k in ("installed", "state", "ip", "exit", "offered", "ready", "busy")},
+                                            "steps": [{k: s[k] for k in ("key", "title", "done", "text")} for s in d["steps"]]})
                 if u.path == "/v1/events":
                     return self._send(200, events(int(q.get("n", ["40"])[0])))
                 if u.path == "/v1/wait":           # the phone app in the background: one open question, no polling
