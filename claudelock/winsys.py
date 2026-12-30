@@ -24,7 +24,7 @@ __all__ = [
     "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "svc",
     "svc_active", "svc_enabled", "svc_register", "links", "iface_up", "vpn_ips", "phone_port", "no_conns_note", "default_iface",
     "sockets_to", "link_up", "nm_connection", "nm_metrics", "nm_set_metric", "direct_sockets", "killswitch_apply",
-    "killswitch_remove", "killswitch_active", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
+    "killswitch_remove", "killswitch_active", "killswitch_current", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
     "powershell"]
 
 NO_WINDOW = 0x08000000
@@ -457,6 +457,10 @@ def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
 def killswitch_remove() -> None:
     if winadmin.rule_text(winadmin.KS_RULE):
         _admin("Removing the firewall kill-switch", "ks_remove")
+
+
+def killswitch_current(ranges: list[str]) -> bool:
+    return True                                        # one rule in every version so far
 
 
 def killswitch_active(ranges: list[str]) -> bool | None:

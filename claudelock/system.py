@@ -534,18 +534,18 @@ NFT_UNIT = "/etc/systemd/system/claude-lock-killswitch.service"
 
 
 def killswitch_rules(ranges: list[str]) -> str:
-    v4 = [r for r in ranges if ":" not in r]
-    v6 = [r for r in ranges if ":" in r]
-    rules = [f"table inet {NFT_TABLE} {{}}", f"delete table inet {NFT_TABLE}", f"table inet {NFT_TABLE} {{",
-             "  chain out {", "    type filter hook output priority -310; policy accept;"]  # before any NAT/redirect (TUN)
-    if v4:
-        rules.append(f"    ip daddr {{ {', '.join(v4)} }} meta l4proto tcp counter reject with tcp reset")
-        rules.append(f"    ip daddr {{ {', '.join(v4)} }} counter reject")
-    if v6:
-        rules.append(f"    ip6 daddr {{ {', '.join(v6)} }} meta l4proto tcp counter reject with tcp reset")
-        rules.append(f"    ip6 daddr {{ {', '.join(v6)} }} counter reject")
-    rules += ["  }", "}"]
-    return "\n".join(rules) + "\n"
+    """Two chains: what this computer sends itself, before any NAT or redirect (TUN), and what it passes on for
+    others: a phone that uses it as Tailscale exit node, containers. Throne takes those connections before they are
+    passed on, or they leave through its TUN; when it is closed they would go straight out."""
+    reject = []
+    for word, some in (("ip", [r for r in ranges if ":" not in r]), ("ip6", [r for r in ranges if ":" in r])):
+        if some:
+            to = f"    {word} daddr {{ {', '.join(some)} }}"
+            reject += [f"{to} meta l4proto tcp counter reject with tcp reset", f"{to} counter reject"]
+    return "\n".join([f"table inet {NFT_TABLE} {{}}", f"delete table inet {NFT_TABLE}", f"table inet {NFT_TABLE} {{",
+                      "  chain out {", "    type filter hook output priority -310; policy accept;", *reject, "  }",
+                      "  chain passing {", "    type filter hook forward priority -10; policy accept;",
+                      '    meta oifkind "tun" accept', *reject, "  }", "}"]) + "\n"
 
 
 def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
@@ -577,14 +577,18 @@ def shlex_quote(s: str) -> str:
     return shlex.quote(s)
 
 
+def killswitch_current(ranges: list[str]) -> bool:
+    """The rules on disk are the ones this version writes."""
+    try:
+        return Path(NFT_FILE).read_text() == killswitch_rules(ranges)
+    except OSError:
+        return False
+
+
 def killswitch_ready(ranges: list[str]) -> bool:
     """Loaded now, loaded again at boot, and with exactly these ranges: nothing to ask the password for.
     Offline the probe proves nothing, so then the answer is no."""
-    try:
-        same = Path(NFT_FILE).read_text() == killswitch_rules(ranges)
-    except OSError:
-        return False
-    return same and os.path.exists(NFT_UNIT) and bool(default_iface()) and killswitch_active(ranges) is True
+    return killswitch_current(ranges) and os.path.exists(NFT_UNIT) and bool(default_iface()) and killswitch_active(ranges) is True
 
 
 def killswitch_active(ranges: list[str]) -> bool | None:

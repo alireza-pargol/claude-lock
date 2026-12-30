@@ -1468,14 +1468,15 @@ class Controller:
                             event("exit", msg)
             if cfg.kill_switch and not dry_run and now - last_ks > 60:
                 last_ks = now
-                if system.killswitch_active(cfg.block_ranges) is False:
+                gone = system.killswitch_active(cfg.block_ranges) is False
+                if gone or not system.killswitch_current(cfg.block_ranges):      # or an older version wrote it
                     if system.killswitch_apply(cfg.block_ranges, interactive=False) and \
-                            system.killswitch_active(cfg.block_ranges):
-                        event("lock", f"{system.KS_LABEL} was missing: loaded it again")
-                        say("kill-switch reloaded")
+                            system.killswitch_active(cfg.block_ranges) is not False:
+                        event("lock", f"{system.KS_LABEL} " + ("was missing: loaded it again" if gone else "updated"))
+                        say("kill-switch " + ("reloaded" if gone else "updated"))
                     else:                          # no cached sudo, or it does not take: retry hourly
                         last_ks = now + 3540
-                        say("kill-switch missing and could not be reloaded without administrator rights")
+                        say(f"kill-switch {'missing' if gone else 'from an older version'} and could not be reloaded without administrator rights")
             if not dry_run:
                 try:
                     ps = [p for p in remote.prompts(cfg) if not p.get("ask")]     # those the phone API announces

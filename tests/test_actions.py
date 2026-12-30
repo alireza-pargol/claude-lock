@@ -45,6 +45,7 @@ system.killswitch_apply = lambda ranges, interactive=True: calls.append(("nft", 
 system.killswitch_remove = lambda: calls.append(("nft", "remove"))
 system.killswitch_active = lambda ranges: None
 system.killswitch_ready = lambda ranges: False
+system.killswitch_current = lambda ranges: True
 system.default_iface = (lambda real: lambda: real() or "eth9")(system.default_iface)      # also on a machine without a network
 nm = {"metric": ("-1", "-1")}
 system.nm_connection = lambda iface: f"conn-{iface}"

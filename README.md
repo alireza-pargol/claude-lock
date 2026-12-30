@@ -213,8 +213,10 @@ falls back to the other one) and the watchdog tries to reconnect it.
 
 **Kernel kill-switch** (`claude-lock killswitch on|off`): an nftables table rejects any packet sent
 straight to Anthropic's API ranges, even from an app that ignores the proxy. It runs before
-Throne's own TUN redirect, and a root unit (`claude-lock-killswitch.service`) loads it at every
-boot. The watchdog reloads it if it goes missing (when sudo is cached). Note: it blocks **every**
+Throne's own TUN redirect. What the computer passes on for others (a phone that uses it as Tailscale
+exit node, containers) may reach Anthropic only through a tunnel, so it stops when Throne is closed.
+A root unit (`claude-lock-killswitch.service`) loads it at every boot. The watchdog reloads it if it goes
+missing or comes from an older version (when sudo is cached; otherwise `claude-lock killswitch on`). Note: it blocks **every**
 program that reaches the Anthropic API directly, not only Claude — other projects must use the
 proxy too.
 
@@ -274,7 +276,10 @@ hash on the computer, in the Keystore / Keychain on the phone), and *Phone* list
 phones with *Remove*. At home both just need the same network (the computer on your phone's
 hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. On the computer: `sudo tailscale up`,
 and sign in. Android runs one VPN at a time, so Tailscale and Throne take turns there; while Throne is the
-*always-on* VPN, Tailscale cannot start. Actions that need
+*always-on* VPN, Tailscale cannot start. To give the phone Throne's route all the same, let it go out through the
+computer: `sudo tailscale set --advertise-exit-node`, allow it in Tailscale's admin console, choose the computer
+under *Exit node* on the phone, and add a public DNS server with *Use with exit node* in the console (the lock
+blocks Claude's names in the computer's own). The kill-switch covers the phone too. Actions that need
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
 
 ### Sessions from the phone
@@ -563,6 +568,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux
+sudo python3 tests/test_killswitch.py    # the firewall rules, in network namespaces of its own
 cd mobile && flutter test
 cd android && ./gradlew :app:testDebugUnitTest      # the Android background parts (after a first `flutter build apk`)
 ```
