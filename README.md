@@ -272,7 +272,9 @@ The phone talks **straight to your computer** over HTTPS on port 8743 — no clo
 computer's certificate is pinned from the QR code, each phone gets its own token (kept only as a
 hash on the computer, in the Keystore / Keychain on the phone), and *Phone* lists the paired
 phones with *Remove*. At home both just need the same network (the computer on your phone's
-hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. Actions that need
+hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. On the computer: `sudo tailscale up`,
+and sign in. Android runs one VPN at a time, so Tailscale and Throne take turns there; while Throne is the
+*always-on* VPN, Tailscale cannot start. Actions that need
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
 
 ### Sessions from the phone
