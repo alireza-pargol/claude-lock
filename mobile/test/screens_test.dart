@@ -194,16 +194,16 @@ void main() {
 
   testWidgets('this phone: through the computer, step by step', (t) async {
     const app = [VpnApp('Tailscale', tailscaleApp)];
-    Map tail({String? missing, bool exit = true}) => {
-          'installed': true, 'state': 'on', 'ip': '100.64.0.2', 'exit': exit, 'offered': true, 'ready': missing == null, 'busy': '',
+    Map tail({String? missing, bool exit = true, String name = 'desk'}) => {
+          'installed': true, 'state': 'on', 'ip': '100.64.0.2', 'name': name, 'exit': exit, 'offered': true, 'ready': missing == null, 'busy': '',
           'steps': [
-            for (final k in ['install', 'login', if (exit) 'allow', 'phone']) {'key': k, 'title': 'Step $k', 'done': k != missing, 'text': ''},
+            for (final k in ['install', 'login', if (exit) ...['allow', 'tun'], 'phone']) {'key': k, 'title': 'Step $k', 'done': k != missing, 'text': ''},
           ],
         };
     var n = 0;
-    Future<void> look(Map? says, FakeChecks c, {String exitIp = '203.0.113.9', ApiError? fails}) {
+    Future<void> look(Map? says, FakeChecks c, {String exitIp = '203.0.113.9', ApiError? fails, bool down = false}) {
       final api = FakeApi()..tailscale = says..fails = fails;
-      return show(t, PhoneTab(key: ValueKey(n++), api: api, checks: c, computerIp: exitIp), height: 2400);
+      return show(t, PhoneTab(key: ValueKey(n++), api: api, checks: c, computerIp: exitIp, routeDown: down), height: 2400);
     }
 
     await look(null, const FakeChecks());
@@ -221,6 +221,25 @@ void main() {
     await t.tap(find.text('Open Tailscale'));
     await t.pumpAndSettle();
     expect(FakeChecks.opened, [tailscaleApp]);
+    await t.tap(find.text('Use my own internet'));
+    await t.pumpAndSettle();
+    expect(FakeChecks.opened.last, 'exit:');
+    await look(tail(), const FakeChecks(all: false, apps: app));
+    await t.tap(find.text('Go through the computer'));
+    await t.pumpAndSettle();
+    expect(FakeChecks.opened.last, 'exit:desk');
+    await look(tail(name: 'stuck'), const FakeChecks(all: false, apps: app));
+    await t.tap(find.text('Go through the computer'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Tailscale did not switch'), findsOneWidget);
+    await t.pumpAndSettle(const Duration(seconds: 5));
+    await look(tail(name: ''), const FakeChecks(all: false, apps: app));
+    expect(find.text('Go through the computer'), findsNothing);
+    for (final (says, down) in [(tail(missing: 'tun'), false), (tail(), true)]) {
+      await look(says, const FakeChecks(all: true, apps: app, error: 'Connection refused'), down: down);
+      expect(find.textContaining('does not take this phone along'), findsOneWidget);
+    }
+    await shoot(t, 'phone-through-unlocked');
     await look(tail(), const FakeChecks(all: true, apps: app), exitIp: '198.51.100.1');
     expect(find.textContaining('Is this computer the exit node?'), findsOneWidget);
     await look(tail(), const FakeChecks(all: true, apps: app, error: 'No address associated with hostname'));
@@ -229,6 +248,7 @@ void main() {
     expect(find.text('Only reaching it, for now'), findsOneWidget);
     await look(null, const FakeChecks(all: true, apps: app, error: 'No answer in time'), fails: ApiError('No answer'));
     expect(find.textContaining('The computer is gone'), findsOneWidget);
+    expect(find.text('Use my own internet'), findsOneWidget);
     await shoot(t, 'phone-through-gone');
   });
 

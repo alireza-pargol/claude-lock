@@ -19,8 +19,7 @@ Reach the computer from anywhere, and let the phone use the computer's route, wi
   Tailscale's console can do open in the browser on the right page, and get their tick by themselves.
 - The phone app has the other half: app installed, computer reachable, exit node chosen, Claude's route tested.
 - Checks that Throne runs in TUN mode and that the kill-switch covers the phone.
-- Windows: reaching the computer. No exit node there yet: the Windows kill-switch would also stop Claude on the
-  phone while Throne is up, so that rule has to learn the difference first.
+- Windows: reaching the computer; its route came with step 4.
 
 ## 2. Tasks for a project, from the phone (1.8.0)
 
@@ -44,9 +43,14 @@ Built. Tried on a real Linux computer and Android phone; on Windows by the autom
 - The changes of a session or task as a diff per file, on the phone; commit, or put a file back.
 - Ready-made prompts of your own, for tasks and messages; dictation with the phone's own speech recognition (Android).
 
-## 4. The phone on its own feet
+## 4. The phone on its own feet (1.10.0)
 
-- The computer or Throne is gone while the phone goes out through it: the phone says so at once, and which button
-  brings back its own route. (*This phone* already says it when it is opened; an alert by itself is missing.)
-- Find out why ordinary sites stay silent on the phone when Throne on the computer is closed, then fix or say so.
-- An exit node on Windows.
+Built. The alert was tried on a real Android phone. The Windows firewall rule was tried in a real Windows Firewall with a
+real tunnel, on GitHub's machine; Tailscale on a real Windows computer was not tried yet.
+
+- The computer or its route is gone while the phone goes out through it: the phone says so by itself, and one button
+  brings back its own internet. When the computer is back, another one goes through it again. (Android; an iPhone
+  shows it when the app is opened.)
+- Why some sites stayed silent on the phone when Throne on the computer is closed: ordinary sites do work. The ones that
+  did not are blocked by name on the internet connection the computer uses, for every device there. The app says so.
+- Exit node on Windows: the kill-switch tells the phone's traffic in Throne's tunnel apart from everything else.

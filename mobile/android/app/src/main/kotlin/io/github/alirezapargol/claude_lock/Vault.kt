@@ -55,6 +55,18 @@ object Vault {
     fun watching(c: Context) = prefs(c).getBoolean("watch", false)
     fun watch(c: Context, on: Boolean) = prefs(c).edit().putBoolean("watch", on).commit()
 
+    /** What Tailscale calls a computer that lets the phone out through it; "" when it does not. */
+    fun node(c: Context, id: String): String = prefs(c).getString("node:$id", "") ?: ""
+    fun node(c: Context, id: String, name: String) = prefs(c).edit().putString("node:$id", name).apply()
+
+    /** Whether Tailscale let the phone into its own local network, to put that back as it was. */
+    fun lan(c: Context) = prefs(c).getBoolean("lan", true)
+    fun lan(c: Context, on: Boolean) = prefs(c).edit().putBoolean("lan", on).apply()
+
+    /** The computer whose way was left with the button in the notification: tell when it is back. */
+    fun left(c: Context): String = prefs(c).getString("left", "") ?: ""
+    fun left(c: Context, id: String) = prefs(c).edit().putString("left", id).apply()
+
     /** {"id", "name", "level", "title", "detail", "connect", "at"} of the first computer. */
     fun state(c: Context): JSONObject? = prefs(c).getString("state", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 

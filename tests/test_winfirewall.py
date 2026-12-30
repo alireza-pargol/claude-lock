@@ -67,7 +67,9 @@ def tunnel():
         "log": {"level": "debug", "output": str(LOG)},
         "inbounds": [{"type": "tun", "interface_name": "throne-tun", "address": [f"{TUN}/24"], "auto_route": True, "strict_route": True,
                       "route_address": ["160.79.104.0/23", f"{WEB}/32", f"{NTP}/32"]}],
-        "outbounds": [{"type": "direct"}], "route": {"auto_detect_interface": True}}))
+        "outbounds": [{"type": "direct", "tag": "rest"}, {"type": "direct", "tag": "pinned"}],
+        # like the lock's rule in Throne: names or addresses, either is enough
+        "route": {"auto_detect_interface": True, "rules": [{"domain_suffix": ["anthropic.com"], "ip_cidr": [f"{WEB}/32"], "outbound": "pinned"}]}}))
     p = subprocess.Popen([sys.argv[1], "run", "-c", str(TMP / "box.json"), "-D", str(TMP)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 40
     while time.time() < end and p.poll() is None and not winadmin.tunnel_ip():
@@ -113,6 +115,7 @@ try:
     time.sleep(1)
     log = LOG.read_text(errors="replace")[seen:]
     ok(f"to {WEB}:80" in log and f"to {NTP}:123" in log, "and arrive in the tunnel", log[-900:])
+    ok("[pinned]: outbound connection to " + WEB in log and "[rest]: outbound packet connection" in log, "the rule catches an address without a name", log[-900:])
     print("    what the tunnel's own program got directly:", t, u, [x[:260] for x in log.splitlines() if "ERROR" in x][:4])
     ok(not any(x[0] for x in both(card)), "around the tunnel, from the network card: stopped", both(card))
     ok(winsys.killswitch_active(RANGES) is True, "the proof that it works still works")

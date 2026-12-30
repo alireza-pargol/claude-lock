@@ -337,6 +337,12 @@ class FakeChecks extends PhoneChecks {
   @override
   Future<void> openApp(String package) async => opened.add(package);
   @override
+  Future<bool> exitNode(String node) async {
+    opened.add('exit:$node');
+    return node != 'stuck';
+  }
+
+  @override
   Future<void> openVpnSettings() async => opened.add('settings');
   final bool vpn;
   final Leak result;

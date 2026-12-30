@@ -46,6 +46,14 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "vpnActive" -> result.success(networks().any { it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) })
                 "vpnCarriesAll" -> result.success(vpnCarriesAll())
+                "exitNode" -> { // "" is the phone's own internet
+                    val node = call.arguments as String
+                    thread {
+                        val done = Way.switch(applicationContext, node)
+                        if (done) Vault.left(applicationContext, "") // done here, in front of the user: nothing to tell later
+                        runOnUiThread { result.success(done) }
+                    }
+                }
                 "hasNetwork" -> result.success(networks().any {
                     !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 })
@@ -158,12 +166,7 @@ class MainActivity : FlutterFragmentActivity() {
             .sortedBy { it["name"]!!.lowercase() }
 
     /** Tailscale without an exit node carries only its own network. Null: no VPN is on. */
-    @Suppress("DEPRECATION")
-    private fun vpnCarriesAll(): Boolean? {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val vpns = cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
-        return if (vpns.isEmpty()) null else vpns.any { n -> cm.getLinkProperties(n)?.routes?.any { it.isDefaultRoute } == true }
-    }
+    private fun vpnCarriesAll(): Boolean? = Way.vpns(this).let { if (it.isEmpty()) null else it.any(Way::carriesAll) }
 
     @Suppress("DEPRECATION") // allNetworks: the only way to see them all at once, without a callback
     private fun networks(): List<NetworkCapabilities> {

@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from . import config, system
+from . import config, system, throne
 from .system import OpError
 
 TITLE = "Tailscale"
@@ -68,8 +69,9 @@ def forwarding() -> bool:
 
 
 def read(installed: bool, st: dict, prefs: dict, netmap: dict, forward: bool, tun: bool | None, guard: bool | None,
-         fix: bool = False) -> dict:
-    """What the UIs show, from what Tailscale says about itself. fix: the button can put the kill-switch right."""
+         fix: bool = False, rule: bool | None = None) -> dict:
+    """What the UIs show, from what Tailscale says about itself. fix: the button can put the kill-switch right.
+    rule: Throne's rule for Claude knows its addresses too (None: not needed here)."""
     me = st.get("Self") if isinstance(st.get("Self"), dict) else {}
     backend = st.get("BackendState") or ""
     state = ("missing" if not installed else "stopped" if not backend or backend == "NoState" else
@@ -105,6 +107,9 @@ def read(installed: bool, st: dict, prefs: dict, netmap: dict, forward: bool, tu
         step("guard", "The kill-switch covers the phone", guard,
              "The button lets the phone through Throne's tunnel, and only there" if fix else
              f"Lock Claude to a profile, or turn the {system.KS_LABEL.lower()} off and on")
+    if rule is not None:
+        step("rule", "Throne's rule knows Claude's addresses too", rule,
+             "Turn the lock off and on once: a rule made before 1.10.0 knows only the names")
     step("phone", "A phone is in your Tailscale network" + (f" · {phones[0]['name']}" if phones else ""), phones,
          "Install Tailscale on the phone and sign in with the same account", "")
     todo = next((s for s in steps if not s["done"]), None)
@@ -123,14 +128,20 @@ def status(cfg) -> dict:
     on = st.get("BackendState") == "Running"
     prefs = _json("debug", "prefs") if on else {}
     netmap = _json("debug", "netmap") if on else {}
-    tun, guard, fix = tun_on(), None, False
+    tun, guard, fix, rule = tun_on(), None, False, None
     if cfg.kill_switch:
         guard = system.killswitch_current(cfg.block_ranges)
         if system.WINDOWS:                 # its rule stops every program, so Tailscale too: it has to know the tunnel
             ip, there = system.tunnel_ip(), system.killswitch_there()
             guard = guard and there and bool(cfg.phone_through) and ip in ("", cfg.phone_through)
             fix = there and bool(ip)
-    return read(installed, st, prefs, netmap, forwarding(), tun, guard, fix)
+    if system.WINDOWS:                     # in TUN mode Throne itself is above Windows Firewall: its own rule has to be complete
+        th = throne.Throne(cfg)
+        try:
+            rule = None if th.rule_profile_id() is None else th.rule_by_address()
+        except (OpError, OSError, ValueError, sqlite3.Error):
+            pass
+    return read(installed, st, prefs, netmap, forwarding(), tun, guard, fix, rule)
 
 
 def _let_through(cfg, on: bool, progress=lambda _m: None) -> None:

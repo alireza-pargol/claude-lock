@@ -12,13 +12,14 @@ typedef Through = ({String level, String text, bool done});
 
 /// What one look found out; the texts follow from it.
 class ThroughState {
-  const ThroughState({this.computer, this.error, this.old = false, this.installed, this.probe, this.carriesAll, this.exit, this.exitIp});
+  const ThroughState({this.computer, this.error, this.old = false, this.installed, this.probe, this.carriesAll, this.exit, this.exitIp, this.routeDown = false});
   final Map? computer; // what the computer says about its own half; null when it did not answer
   final String? error;
   final bool old; // a Claude Lock there that does not know this yet
   final bool? installed, carriesAll; // null: this phone cannot tell
   final Probe? probe;
   final Exit? exit;
+  final bool routeDown; // the computer says its route to Claude is down
   final String? exitIp; // where the computer itself comes out
 
   bool get passesOn => computer?['exit'] == true;
@@ -26,6 +27,9 @@ class ThroughState {
 
   /// The first step at the computer that is still open. "phone" is this phone's own half.
   Map? get todo => ((computer?['steps'] as List?) ?? const []).cast<Map>().where((s) => s['done'] != true && s['key'] != 'phone').firstOrNull;
+
+  /// The phone is on its way through the computer, and Throne there takes nothing: other sites use its plain internet.
+  bool get unlocked => passesOn && reached && carriesAll == true && (todo?['key'] == 'tun' || routeDown);
 
   /// Everything goes into Tailscale and nobody answers there: the phone has no internet, and this is the way out.
   bool get stranded => computer == null && !old && carriesAll == true && exit?.reached == false;
@@ -68,10 +72,12 @@ class ThroughState {
 }
 
 class ThroughComputer extends StatefulWidget {
-  const ThroughComputer({super.key, required this.api, required this.checks, this.exitIp, this.launch = _launch});
+  const ThroughComputer({super.key, required this.api, required this.checks, this.exitIp, this.routeDown = false, this.changed, this.launch = _launch});
   final Api api;
   final PhoneChecks checks;
   final String? exitIp;
+  final bool routeDown;
+  final VoidCallback? changed; // the phone goes another way now
   final Future<void> Function(Uri) launch;
   static Future<void> _launch(Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
   @override
@@ -131,9 +137,19 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
     setState(() {
       busy = false;
       s = ThroughState(
-          computer: computer, error: error, old: old, probe: probe, exitIp: widget.exitIp,
+          computer: computer, error: error, old: old, probe: probe, exitIp: widget.exitIp, routeDown: widget.routeDown,
           installed: o[0] as bool?, carriesAll: o[1] as bool?, exit: o[2] as Exit?);
     });
+  }
+
+  /// Through the computer, or with the phone's own internet. Tailscale does it; what comes out is looked at again.
+  Future<void> _go(String node) async {
+    setState(() => busy = true);
+    final done = await widget.checks.exitNode(node);
+    if (!mounted) return;
+    if (!done) say(context, '✗ Tailscale did not switch. Open it and choose Exit node → ${node.isEmpty ? 'None' : node}');
+    widget.changed?.call();
+    await _look();
   }
 
   Future<void> _app() async {
@@ -165,7 +181,15 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
             const ListTile(
               leading: Icon(Icons.warning_amber_rounded),
               title: Text('The computer is gone, and this phone goes out through it'),
-              subtitle: Text('To be online without it: in Tailscale choose Exit node → None, or switch on your own VPN app.'),
+              subtitle: Text('To be online without it: use your own internet with the button below (in Tailscale: Exit node → None), '
+                  'or switch on your own VPN app.'),
+            )
+          else if (s.unlocked)
+            const ListTile(
+              leading: Icon(Icons.info_outline_rounded),
+              title: Text('Throne on the computer does not take this phone along'),
+              subtitle: Text('Claude stays blocked here until it does. Other sites use the computer\'s plain internet, '
+                  'so a site that is blocked there does not open here either.'),
             ),
           _row('The computer is set up', s.atComputer),
           _row('Tailscale is on this phone', s.app),
@@ -176,13 +200,19 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
             const ListTile(
               leading: Icon(Icons.info_outline_rounded),
               title: Text('Only reaching it, for now'),
-              subtitle: Text('A Windows computer does not pass its route on to the phone yet. Keep your own VPN app for Claude here.'),
+              subtitle: Text('This computer does not pass its route on yet. With Claude Lock 1.10.0 or later it can; '
+                  'until then keep your own VPN app for Claude here.'),
             ),
         ],
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Align(alignment: Alignment.centerRight, child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
             TextButton(onPressed: busy ? null : _look, child: Text(busy ? 'Checking…' : 'Check')),
+            if (s != null && widget.checks.canOpenVpn && s.installed == true)
+              if (s.carriesAll == true && (s.stranded || s.passesOn && s.reached))
+                TextButton(onPressed: busy ? null : () => _go(''), child: const Text('Use my own internet'))
+              else if (s.carriesAll == false && s.reached && s.todo == null && '${s.computer?['name'] ?? ''}'.isNotEmpty)
+                TextButton(onPressed: busy ? null : () => _go('${s.computer!['name']}'), child: const Text('Go through the computer')),
             FilledButton.tonal(onPressed: _app, child: Text(s?.installed == true ? 'Open Tailscale' : 'Get Tailscale')),
           ])),
         ),

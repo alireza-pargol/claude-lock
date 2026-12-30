@@ -265,6 +265,13 @@ def actions():
     c.lock_on(log)
     ok(len([x for x in calls if x[0].startswith(("hosts_", "ks_"))]) == n, "lock on twice: no second permission needed")
 
+    ok(c.throne.rule_by_address(), "Throne's rule knows Claude's addresses too")
+    with opened() as x:
+        x.execute("update route_rules set ip_cidr_json='[]' where name=?", (cfg.rule_name,))
+    ok(not c.throne.rule_by_address(), "a rule from before 1.10.0: seen")
+    with opened() as x:
+        x.execute("update route_rules set ip_cidr_json=? where name=?", (json.dumps(cfg.block_ranges), cfg.rule_name))
+
     print("Throne closed while the lock is on")
     running["v"] = False
     system.proxy_check = lambda *a, **k: system.ProxyCheck(running["v"], 100.0 if running["v"] else None, error="" if running["v"] else "refused")

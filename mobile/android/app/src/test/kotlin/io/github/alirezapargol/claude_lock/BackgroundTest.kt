@@ -29,6 +29,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -71,6 +73,9 @@ class BackgroundTest {
             }
         }
         Vault.key = { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
+        Way.look = { Way.Look.OWN }
+        Way.through = { false }
+        WatchService.sure = 50
     }
 
     /** One request, one answer, over. */
@@ -90,6 +95,7 @@ class BackgroundTest {
         val (code, text) = when {
             heads["authorization"] != "Bearer t" -> 401 to """{"error":"Not paired"}"""
             path == "/v1/status" -> 200 to status
+            path == "/v1/tailscale" -> 200 to """{"exit":true,"offered":true,"name":"desk-node"}"""
             path.startsWith("/v1/wait") && !knowsWait -> 404 to """{"error":"unknown path"}"""
             path == "/v1/wait" -> 200 to """{"now":1000.5,"alerts":[]}"""
             path.startsWith("/v1/wait") -> 200 to (waits.poll(20, TimeUnit.SECONDS) ?: """{"now":1000.5,"alerts":[]}""")
@@ -217,6 +223,88 @@ class BackgroundTest {
         until("answered elsewhere: gone; done: told, each session by itself") { open().map { it.extras.getString(Notification.EXTRA_TITLE) }.toSet() == setOf("api is done", "shop is done") }
         assertEquals("dev1 s1", target(one("All green")))
         s.destroy()
+    }
+
+    @Test
+    fun theWayOutIsGone() {
+        val look = AtomicReference(Way.Look.FINE)
+        val through = AtomicBoolean(true)
+        val chosen = CopyOnWriteArrayList<String>()
+        Way.look = { look.get() }
+        Way.through = { through.get() }
+        Way.choose = { _, node, lan -> chosen += "$node $lan"; through.set(node.isNotEmpty()) }
+        Vault.save(app, JSONArray().put(paired()).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent().setAction("watch")).create().startCommand(0, 1)
+        fun screenOn() = app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+        fun way() = notes.allNotifications.firstOrNull { it.group == "way" }
+        fun title() = way()?.extras?.getString(Notification.EXTRA_TITLE)
+        fun press(label: String, id: Int) = s.withIntent(shadowOf(way()!!.actions.first { it.title == label }.actionIntent).savedIntent).startCommand(0, id)
+        until("it knows what Tailscale calls the computer") { Vault.node(app, "dev1") == "desk-node" }
+        assertEquals("all is well: nothing to say", null, title())
+
+        waits.put("""{"now":1001,"alerts":[{"t":1001,"kind":"down","title":"Claude route down","body":"why","urgent":true}]}""")
+        until("the drop also says what it means for this phone") {
+            notes.allNotifications.any { "This phone goes out through desk" in it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() }
+        }
+
+        look.set(Way.Look.OFFLINE)
+        screenOn()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        Thread.sleep(400)
+        assertEquals("no network at all is not the computer's fault", null, title())
+
+        look.set(Way.Look.GONE)
+        screenOn()
+        until("the computer still answers, its route does not") { title() == "No internet through desk" }
+        assertTrue("the button changes the route: not from a locked phone", way()!!.actions[0].isAuthenticationRequired)
+
+        press("Use my own internet", 2)
+        until("the phone is online by itself") { title() == "Online without desk" }
+        assertEquals(listOf(" true"), chosen.toList())
+        look.set(Way.Look.OWN)
+        s.get().onStartCommand(Intent().setAction("watch"), 0, 3)
+        until("told when the computer's route works again") { title() == "desk is back" }
+        look.set(Way.Look.FINE)
+        press("Go through desk", 4)
+        until("through it again") { chosen.lastOrNull() == "desk-node true" && title() in listOf("Through desk again", null) }
+        assertEquals("", Vault.left(app))
+
+        server.close()
+        look.set(Way.Look.GONE)
+        screenOn()
+        until("switched off") { title() == "No internet: desk is gone" }
+        look.set(Way.Look.FINE)
+        screenOn()
+        until("back by itself: the alert goes away") { way() == null }
+
+        look.set(Way.Look.GONE)
+        screenOn()
+        until("gone again") { title() == "No internet: desk is gone" }
+        Way.choose = { _, _, _ -> }
+        Way.patience = 300
+        press("Use my own internet", 5)
+        until("Tailscale did nothing: said, with the way by hand") { title() == "Tailscale did not switch" }
+        s.destroy()
+    }
+
+    @Test
+    fun anAnswerCountsAConnectionDoesNot() {
+        val mute = java.net.ServerSocket(0, 9, InetAddress.getByName("127.0.0.1"))
+        val talks = java.net.ServerSocket(0, 9, InetAddress.getByName("127.0.0.1"))
+        pool.execute { runCatching { while (true) mute.accept() } }
+        pool.execute { runCatching { while (true) talks.accept().use { it.getOutputStream().write("HTTP/1.1 204 x\r\n\r\n".toByteArray()) } } }
+        Way.places = listOf("127.0.0.1" to mute.localPort)
+        assertFalse(Way.answers(null, 500))
+        Way.places = listOf("127.0.0.1" to mute.localPort, "127.0.0.1" to talks.localPort)
+        assertTrue(Way.answers(null, 3_000))
+        mute.close()
+        talks.close()
+        Way.places = listOf("127.0.0.1" to 1)
+        assertFalse(Way.answers(null, 500))
+        fun ip(s: String) = InetAddress.getByName(s).address
+        assertEquals("Tailscale's own addresses", listOf(true, true, false, false, false),
+            listOf("100.64.0.1", "100.127.1.1", "100.128.0.1", "10.0.0.1", "fd7a:115c:a1e0::1").map { Way.isTailscale(ip(it)) })
     }
 
     @Test

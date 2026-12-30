@@ -261,7 +261,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     1 => _computer(SessionsScreen.new),
                     2 => _computer(ControlScreen.new),
                     3 => PhoneTab(
-                        api: model?.api, computerExit: model?.exit?['country'] as String?, computerIp: model?.exit?['ip'] as String?),
+                        api: model?.api, computerExit: model?.exit?['country'] as String?, computerIp: model?.exit?['ip'] as String?,
+                        routeDown: model?.health['level'] == 'bad'),
                     _ => _More(
                         version: version,
                         computers: computers,

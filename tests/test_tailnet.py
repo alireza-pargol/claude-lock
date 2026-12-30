@@ -34,8 +34,8 @@ ST = {"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a::1", "100.1.1.1
 NET = {"DNS": {"Resolvers": [{"Addr": "1.1.1.1", "UseWithExitNode": True}]}}
 
 
-def read(installed=True, st=ST, routes=ALL, net=NET, forward=True, tun=True, guard=True, fix=False):
-    return tailnet.read(installed, st, {"AdvertiseRoutes": routes}, net, forward, tun, guard, fix)
+def read(installed=True, st=ST, routes=ALL, net=NET, forward=True, tun=True, guard=True, fix=False, rule=None):
+    return tailnet.read(installed, st, {"AdvertiseRoutes": routes}, net, forward, tun, guard, fix, rule)
 
 
 print("the steps")
@@ -48,6 +48,7 @@ for want, button, kw in [
     ("allow", False, dict(st={**ST, "Self": {"TailscaleIPs": ["100.1.1.1"]}})),
     ("dns", False, dict(net={"DNS": {"Resolvers": [{"Addr": "1.1.1.1"}]}})), ("dns", False, dict(net={"DNS": {}})),
     ("tun", False, dict(tun=False)), ("guard", False, dict(guard=False)), ("phone", False, dict(st={**ST, "Peer": None})),
+    ("rule", False, dict(rule=False)),
 ]:
     d = read(**kw)
     ok(d["next"] == want and bool(d["button"]) == button and not d["ready"], f"missing: {want} {list(kw)}", d)
@@ -200,9 +201,10 @@ if system.WINDOWS:
 else:
     ctl.tailscale_off()
     ok(not ctl.tailscale_status()["offered"] and any("rm" in c for c in sudo), "off: no longer offered, and the setting is gone")
-begin({"BackendState": "Running"}, refuse=True)
-ctl.tailscale_on()
-ok(ctl.tailscale_status()["ready"], "signed in long ago by root: it takes charge first")
+if not system.WINDOWS:
+    begin({"BackendState": "Running"}, refuse=True)
+    ctl.tailscale_on()
+    ok(ctl.tailscale_status()["ready"], "signed in long ago by root: it takes charge first")
 begin({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.1.1.1"]}})
 msg = ctl.tailscale_on()
 ok(opened == [f"{tailnet.CONSOLE}/machines/100.1.1.1"] and "Next" in msg, "not allowed yet: the console opens on this computer", (opened, msg))

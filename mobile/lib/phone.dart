@@ -11,9 +11,10 @@ import 'through.dart';
 import 'widgets.dart';
 
 class PhoneTab extends StatefulWidget {
-  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit, this.computerIp, this.api});
+  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit, this.computerIp, this.routeDown = false, this.api});
   final PhoneChecks checks;
   final String? computerExit, computerIp; // the country and address Claude leaves from on the paired computer
+  final bool routeDown; // Claude's route on that computer is down
   final Api? api; // that computer; null when none is paired
   @override
   State<PhoneTab> createState() => _PhoneTabState();
@@ -171,7 +172,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
             onPressed: running.isEmpty ? _all : null, icon: const Icon(Icons.refresh_rounded), label: const Text('Check again')),
-        if (widget.api != null) ThroughComputer(api: widget.api!, checks: widget.checks, exitIp: widget.computerIp),
+        if (widget.api != null) ThroughComputer(api: widget.api!, checks: widget.checks, exitIp: widget.computerIp, routeDown: widget.routeDown, changed: _all),
         const Section(
           title: 'Lock this phone',
           subtitle: 'Phones do not let one app control another, so the lock lives in your VPN app. '

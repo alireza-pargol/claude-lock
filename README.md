@@ -215,6 +215,8 @@ falls back to the other one) and the watchdog tries to reconnect it.
 straight to Anthropic's API ranges, even from an app that ignores the proxy. It runs before
 Throne's own TUN redirect. What the computer passes on for others (a phone that uses it as Tailscale
 exit node, containers) may reach Anthropic only through a tunnel, so it stops when Throne is closed.
+The lock's rule in Throne holds the same address ranges next to Claude's names (written the next time you lock or
+switch the profile), so a connection that comes with the address alone also takes your profile.
 A root unit (`claude-lock-killswitch.service`) loads it at every boot. The watchdog reloads it if it goes
 missing or comes from an older version (when sudo is cached; otherwise `claude-lock killswitch on`). Note: it blocks **every**
 program that reaches the Anthropic API directly, not only Claude — other projects must use the
@@ -291,10 +293,18 @@ On the phone install Tailscale, sign in with the same account and choose the com
 phone → Go out through the computer* checks each step, up to where Claude really comes out.
 
 - Everything on the phone then takes that way, Telegram and browser included, and the computer has to stay on. When
-  it is gone: *Exit node → None* in Tailscale, or your own VPN app.
+  it is gone, or its route does not get anywhere, the phone says so by itself (Android, with *Watch in the background*
+  on): *Use my own internet* in that notification switches Tailscale's exit node off, and *Go through …* switches it
+  on again when the computer is back. Both buttons are also under *This phone*. On an iPhone: *Exit node → None* in
+  Tailscale. With its own internet the phone's Claude is no longer behind the computer's route, so use your own VPN
+  app for it.
+- When Throne on the computer is closed, Claude stays blocked on the phone too. Other sites go on, through the
+  computer's plain internet: what is blocked on that connection does not open on the phone either.
 - Android runs one VPN at a time, so Tailscale and Throne on the phone take turns; while Throne is the *always-on*
   VPN, Tailscale cannot start.
-- A Windows computer can be reached from anywhere, but does not pass on its route yet.
+- Windows (1.10.0 or later): the button also asks for administrator rights once, so that the firewall lets the phone's
+  traffic out through Throne's tunnel, and still nowhere else. A lock switched on before 1.10.0 has to be switched off
+  and on once; the list says so.
 - `claude-lock tailscale off` (or *Stop sending the phone through this computer*) takes the offer back; reaching the
   computer keeps working.
 
@@ -648,6 +658,9 @@ the approval prompts and the service supervisor run for real there, on dummy pro
 & "$HOME\.local\share\claude-lock\venv\Scripts\python.exe" tests\test_windows.py
 ```
 
+`tests/test_winfirewall.py` tries the kill-switch in the real Windows Firewall, with a real tunnel. It changes the
+firewall, so it runs on GitHub's machine only.
+
 The mods have their own tests, run by Claude Code:
 
 ```bash
@@ -732,6 +745,8 @@ The bot's `telegram_forward` command runs in PowerShell: read the message with `
   none; the *Proxy* and *Exit* rows still prove the route.
 - **The kill-switch needs Windows Firewall switched on.** If another firewall replaced it, the switch
   tells you that the rule is not enforced.
+- **In TUN mode with *strict route*, Throne itself is above Windows Firewall.** The kill-switch stops every other
+  program; what Throne does with Claude is decided by the lock's rule in Throne.
 
 ## 17. Token saver
 

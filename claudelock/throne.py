@@ -155,6 +155,18 @@ class Throne:
                           (self.route_id(c), self.cfg.rule_name)).fetchone()
         return r[0] if r else None
 
+    def rule_by_address(self) -> bool:
+        """The rule also catches Claude by its addresses, not only by name. (A rule from before 1.10.0 does not.)"""
+        if not self.installed:
+            return False
+        with self._ro() as c:
+            try:
+                r = c.execute("select ip_cidr_json from route_rules where route_profile_id=? and name=?",
+                              (self.route_id(c), self.cfg.rule_name)).fetchone()
+            except sqlite3.OperationalError:              # a Throne without that column
+                return False
+        return bool(r) and set(self.cfg.block_ranges) <= set(json.loads(r[0] or "[]"))
+
     def route_profile_name(self) -> str:
         with self._ro() as c:
             r = c.execute("select name from route_profiles where id=?", (self.route_id(c),)).fetchone()
@@ -184,8 +196,14 @@ class Throne:
             if self._is_raw(c, rp):
                 raise OpError("Throne's active route profile is a raw JSON one, which ignores rules. "
                               "Choose a normal route profile in Throne, then try again")
+            info = c.execute("pragma table_info(route_rules)").fetchall()
+            cols = [r[1] for r in info]
+            # names and addresses in one rule: either is enough. A phone or a container may come with the address alone.
+            by_ip = {"ip_cidr_json": json.dumps(self.cfg.block_ranges)} if "ip_cidr_json" in cols else {}
             if c.execute("select 1 from route_rules where route_profile_id=? and name=?", (rp, name)).fetchone():
-                c.execute("update route_rules set outbound_id=? where route_profile_id=? and name=?", (pid, rp, name))
+                new = {"outbound_id": pid, **by_ip}
+                c.execute(f"update route_rules set {', '.join(f'{k}=?' for k in new)} where route_profile_id=? and name=?",
+                          (*new.values(), rp, name))
                 return
             # right before the first "direct" rule, after the explicit route-to-profile rules
             pos = c.execute("select min(rule_order) from route_rules where route_profile_id=? and action='route' "
@@ -195,8 +213,6 @@ class Throne:
                                  (rp,)).fetchone()[0] or 0) + 1
             else:
                 self._shift(c, rp, pos, 1)
-            info = c.execute("pragma table_info(route_rules)").fetchall()
-            cols = [r[1] for r in info]
             tmpl = c.execute("select * from route_rules where route_profile_id=? and action='route' "
                              "order by rule_order limit 1", (rp,)).fetchone()
             if tmpl is not None:
@@ -214,7 +230,7 @@ class Throne:
             row.update({k: v for k, v in (("disabled", 0), ("type", 0), ("network", ""), ("protocol", ""),
                                           ("ip_version", "")) if k in cols})
             row.update(route_profile_id=rp, rule_order=pos, name=name, action="route", outbound_id=pid,
-                       domain_suffix_json=json.dumps(self.cfg.domains_suffix), invert=0,
+                       domain_suffix_json=json.dumps(self.cfg.domains_suffix), **by_ip, invert=0,
                        ip_is_private=0, source_ip_is_private=0)
             c.execute(f"insert into route_rules ({','.join(cols)}) values ({','.join('?' * len(cols))})",
                       [row[k] for k in cols])

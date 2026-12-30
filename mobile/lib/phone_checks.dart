@@ -103,6 +103,15 @@ class PhoneChecks {
     }
   }
 
+  /// Changes Tailscale's exit node; an empty [node] is the phone's own internet. False: Tailscale did not do it.
+  Future<bool> exitNode(String node) async {
+    try {
+      return await _system.invokeMethod<bool>('exitNode', node) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<void> openApp(String package) => _system.invokeMethod('openApp', package);
 
   Future<void> openVpnSettings() => _system.invokeMethod('openVpnSettings');
