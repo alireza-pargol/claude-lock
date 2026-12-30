@@ -948,9 +948,9 @@ def desktop_app():
     held = gui_win.QMenu()                             # the same menu without an icon: a server may have no tray
     w._fill(held, gui_win.traymenu.menu(w.snap, w.ctl.cfg)[2])
     subs = {a.text(): a.menu() for a in held.actions() if a.menu()}
-    ok({"Phone", "More"} <= set(subs), "the menu has its submenus", list(subs))
+    ok({"Phone", "More"} <= set(subs), "the menu has its submenus")
     ticks = {a.text(): a.isCheckable() for a in subs["Phone"].actions()} if "Phone" in subs else {}
-    ok(ticks.get("Control sessions from the phone") is True and ticks.get("Pair a phone…") is False, "with ticks", ticks)
+    ok(ticks.get("Control sessions from the phone") is True and ticks.get("Pair a phone…") is False, "with ticks")
     ops.clear()
     next(a for a in subs["More"].actions() if a.text() == "Restart Throne").trigger()
     ok(pressed("restart_throne"), "and a click on one does it")
