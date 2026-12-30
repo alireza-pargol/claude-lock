@@ -41,6 +41,11 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_tailnet.py'
+      - name: Tests of projects and tasks
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_tasks.py'
       - name: Install over it, run it, uninstall
         shell: pwsh
         run: |

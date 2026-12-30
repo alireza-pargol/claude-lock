@@ -92,6 +92,13 @@ Map<String, dynamic> controlled([List<Map> asks = const []]) => status()
     {'id': 'p1', 'label': 'api server', 'question': 'Do you trust this folder?'},
   ];
 
+Map<String, dynamic> job(String id, String now, {Map<String, Object?> more = const {}}) => _json({
+      'id': 'task-$id', 'folder': '/home/me/projects/shop', 'name': 'shop', 'text': 'Fix the cart\nand its tests', 'title': 'Fix the cart and its tests', 'own': false,
+      'plan': false, 'state': now == 'asks' || now == 'frozen' ? 'running' : now, 'now': now, 'note': '', 'why': '', 'created': _now - 900, 'started': now == 'waiting' ? null : _now - 600,
+      'ended': const ['done', 'failed', 'stopped'].contains(now) ? _now - 60 : null, 'session': now == 'waiting' ? null : 's1', 'branch': null, 'commits': null, 'loose': null,
+      'open': now != 'waiting', 'copy': false, ...more,
+    });
+
 /// One conversation on that computer.
 class FakeSession {
   List<Map> items = [
@@ -168,6 +175,12 @@ class FakeApi extends Api {
   ApiError? fails;
   final List<(String, Map<String, dynamic>)> done = [];
   final FakeSession session = FakeSession();
+  Map line = {'paused': false, 'at_once': 2, 'tasks': <Map>[]};
+  List<Map> projects = [
+    {'path': '/home/me/projects/shop', 'name': 'shop', 'in': '/home/me/projects', 'branch': 'main', 'git': true, 'used': _now - 60, 'trusted': true},
+    {'path': '/home/me/api', 'name': 'api', 'in': '/home/me', 'branch': '', 'git': false, 'used': _now - 9000, 'trusted': true},
+    {'path': '/home/me/projects/blog', 'name': 'blog', 'in': '/home/me/projects', 'branch': 'dev', 'git': true, 'used': _now - 90000, 'trusted': false},
+  ];
   Map? tailscale; // null: an older computer
   final Map<String, Map> says = {}; // what an action answers
 
@@ -191,6 +204,17 @@ class FakeApi extends Api {
     if (path.startsWith('/v1/session')) return session.get(path);
     if (path == '/v1/status') return st;
     if (path == '/v1/tailscale') return tailscale ?? (throw ApiError('unknown path', code: 404));
+    if (path == '/v1/tasks') return _json(line);
+    if (path.startsWith('/v1/projects')) return _json({'projects': projects});
+    if (path.startsWith('/v1/project?')) {
+      final p = projects.firstWhere((p) => p['path'] == Uri.parse(path).queryParameters['path']);
+      return _json({
+        ...p,
+        'work': p['git'] == true ? {'git': true, 'branch': 'main', 'remote': 'ahead 2', 'changed': 3, 'commit': 'Round once', 'commit_at': _now - 3600, 'commits': true} : {'git': false},
+        'sessions': [{'id': 's1', 'status': 'busy', 'frozen': false, 'cwd': p['path'], 'label': 'Fix the checkout'}],
+        'past': [{'id': 's7', 'label': 'سبد خرید را بازنویسی کن', 'cwd': p['path'], 'updated': _now - 7200, 'last_prompt': 'x'}],
+      });
+    }
     if (path == '/v1/profiles') {
       return jsonDecode('[{"id":28,"name":"Frankfurt","group":"Main","proto":"VLESS","server":"203.0.113.7","current":true},'
           '{"id":3,"name":"Paris","group":"Main","proto":"VLESS","server":"203.0.113.8","current":false},'

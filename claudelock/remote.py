@@ -653,11 +653,12 @@ def _origin(p: Path) -> dict:
     return res
 
 
-def past(n: int = 20) -> list[dict]:
-    """Conversations that are not open anywhere, newest first."""
+def past(n: int = 20, cwd: str = "") -> list[dict]:
+    """Conversations that are not open anywhere, newest first; those of one folder, or of all."""
     live, res = {x["id"] for x in _live()}, []
     found = []
-    for p in sessions.PROJECTS_DIR.glob("*/*.jsonl"):
+    where = re.sub(r"[^A-Za-z0-9]", "-", cwd) if cwd else "*"
+    for p in sessions.PROJECTS_DIR.glob(f"{where}/*.jsonl"):
         try:
             found.append((p.stat().st_mtime, p))
         except OSError:

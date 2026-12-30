@@ -1099,6 +1099,17 @@ def desktop_app():
     td.refresh()
     ok(settle(lambda: not td.go.isVisible() and "Ready" in td.info.text(), 5) and w.b_tail.text() == "ready", "the steps tick themselves off")
     td.done(0)
+    jobs = {"on": True, "paused": False, "at_once": 2, "found": 3, "dirs": ["C:\\code"], "tasks": [
+        {"id": "t1", "now": "running", "state": "running", "name": "shop", "title": "Fix it", "text": "x", "why": "", "note": "", "branch": None}]}
+    w.ctl.tasks_status = lambda: jobs
+    jd = gui_win.TasksDialog(w)
+    jd.show()
+    ok(settle(lambda: jd.halt.isVisible() and len(jd.line.findChildren(gui_win.Row)) == 1 and len(jd.dirs.findChildren(gui_win.Row)) == 1, 5),
+       "tasks from the phone: the line, Stop all, and the folders that are searched")
+    jobs = {**jobs, "paused": True, "tasks": [], "dirs": []}
+    jd.refresh()
+    ok(settle(lambda: not jd.halt.isVisible() and jd.rest.text() == "Go on", 5), "paused, and nothing runs")
+    jd.done(0)
     pd = gui_win.PairDialog(w)
     pd.show()
     pd.go.click()

@@ -24,6 +24,8 @@ Reach the computer from anywhere, and let the phone use the computer's route, wi
 
 ## 2. Tasks for a project, from the phone (1.8.0)
 
+Built. Tried on a real Linux computer and Android phone; on Windows by the automated tests only.
+
 Find a project on the computer, hand it a task, see the result.
 
 - **Find**: search the folders below the ones you chose on the computer (projects are folders with `.git`,

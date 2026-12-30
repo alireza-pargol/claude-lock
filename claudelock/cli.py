@@ -297,6 +297,19 @@ def main(argv=None) -> None:
     ts.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"],
                     help="on: install, sign in, offer the route · off: the phone no longer goes out through here")
     ts.add_argument("--json", action="store_true")
+    pj = sub.add_parser("projects", help="the projects the phone can give tasks to, and the folders they are looked for in")
+    pj.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
+    pj.add_argument("folder", nargs="?", help="add/remove: a folder whose projects the phone shows")
+    pj.add_argument("--json", action="store_true")
+    tk = sub.add_parser("task", help="tasks for Claude: they wait in line and run by themselves")
+    tk.add_argument("action", nargs="?", default="list", choices=["list", "new", "stop", "next", "again", "remove", "pause", "go", "stop-all"],
+                    help="new FOLDER TEXT · stop, next, again, remove ID · pause: nothing new starts · go: carry on")
+    tk.add_argument("what", nargs="?", help="new: the project's folder · otherwise the task's id")
+    tk.add_argument("text", nargs="*", help="new: what Claude should do")
+    tk.add_argument("--own", action="store_true", help="in a copy of the project, on a branch of its own")
+    tk.add_argument("--plan", action="store_true", help="Claude plans first and asks for your OK")
+    tk.add_argument("--first", action="store_true", help="before the others in line")
+    tk.add_argument("--json", action="store_true")
     sub.add_parser("serve", help=argparse.SUPPRESS)
     op = sub.add_parser("op", help=argparse.SUPPRESS)          # a background action started by a UI
     op.add_argument("oid")
@@ -584,6 +597,47 @@ def main(argv=None) -> None:
               f"last seen {_ago(x['last_seen']) if x['last_seen'] else 'never'} {x.get('last_ip') or ''}[/]")
         if not d["devices"]:
             p("  [dim]no phone paired: claude-lock phone pair \"My phone\"[/]")
+        p()
+    elif a.cmd == "projects":
+        from . import projects
+        if a.action != "list":
+            if not a.folder:
+                fail(f"claude-lock projects {a.action} FOLDER")
+            run_action(c.projects_add if a.action == "add" else c.projects_remove, a.folder)
+        found = projects.found(c.cfg, True)
+        if a.json:
+            return print(json.dumps(found, indent=2, ensure_ascii=False))
+        p(f"\n Projects  [dim]{len(found)} found below the folders you trust in Claude Code" + ("" if not c.cfg.project_dirs else " and") + "[/]")
+        for d in c.cfg.project_dirs:
+            p(f"  + {d}", markup=False)
+        p()
+        for x in found:
+            p(f"  {'✓' if x['trusted'] else '·'} {x['path']}" + (f"  ({x['branch']})" if x["branch"] else ""), markup=False)
+        p("\n [dim]· needs Claude to be started there once, so that you can trust the folder[/]\n" if any(not x["trusted"] for x in found) else "")
+    elif a.cmd == "task":
+        from . import remote, tasks
+        what = {"stop": tasks.cancel, "next": tasks.first, "remove": tasks.clear, "again": lambda i: tasks.again(i, c.cfg)["message"]}
+        if a.action == "new":
+            if not a.what or not a.text:
+                fail('claude-lock task new FOLDER "what Claude should do"')
+            remote.need(c.cfg)
+            run_action(lambda progress: tasks.add(os.path.abspath(os.path.expanduser(a.what)), " ".join(a.text), c.cfg, a.own, a.plan, a.first)["message"])
+        elif a.action in what:
+            if not a.what:
+                fail(f"claude-lock task {a.action} ID")
+            run_action(lambda progress: what[a.action](a.what))
+        elif a.action != "list":
+            run_action(c.tasks_stop if a.action == "stop-all" else lambda progress: c.tasks_pause(a.action == "pause"))
+        d = c.tasks_status()
+        if a.json:
+            return print(json.dumps(d, indent=2, ensure_ascii=False))
+        p(f"\n Tasks  {tasks.summary(d)}")
+        for t in d["tasks"]:
+            p(f"  {t['id']}  {tasks.WORDS[t['now']]:<8}  {t['name']}: {t['title']}", markup=False)
+            if note := t["why"] or t["note"] or t["branch"]:
+                p(f"      {note.splitlines()[0][:150]}", markup=False)
+        if d["on"] and not c.phone_status()["running"]:
+            p("  [yellow]Phone access is off, and it is what works the line off: claude-lock phone on[/]")
         p()
     elif a.cmd == "tailscale":
         if a.action != "status":

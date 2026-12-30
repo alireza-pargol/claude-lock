@@ -340,6 +340,26 @@ Good to know:
 - It works through [hooks](https://code.claude.com/docs/en/hooks) in `~/.claude/settings.json`. Switching it off
   or uninstalling takes them out again.
 
+### Tasks for your projects
+
+*Sessions → Task for a project*: find a project on the computer, say what Claude should do (or start from a ready-made
+text), and put the phone away. It needs session control, as above.
+
+- **Projects** are found below the folders you trust in Claude Code: those with `.git`, `package.json`,
+  `pyproject.toml` and the like, those used last first. More folders to search: *Phone → Projects and tasks* at the
+  computer, or `claude-lock projects add FOLDER`. A project Claude Code does not trust yet is listed, but needs Claude to
+  be started there once at the computer.
+- **In line**: tasks start by themselves, two at the same time (1 to 6), and one at a time in the same folder. Nothing starts
+  while the route is down.
+- **In a copy of its own**: the task works in a git worktree (`.claude/worktrees/`) on a new branch `task/…`. The project
+  itself is not touched, and several tasks can run side by side. Claude commits there and does not push or merge.
+  *Remove* takes the copy away; commits stay on the branch, and a copy with work that is not committed is never removed.
+- **Plan first**: Claude shows a plan and waits for your OK.
+- The phone hears when a task has a question, is done or has failed. *Pause* starts nothing new, *Stop all* also stops
+  what runs. Every task is an ordinary session: look in, answer, write to it.
+
+The phone API works the line off, so *Phone access* has to stay on. At the computer: `claude-lock task`.
+
 ### While the app is closed (Android)
 
 *More → While the app is closed*:
@@ -427,6 +447,8 @@ claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
 claude-lock tailscale [on|off]      reach this computer from anywhere, and let the phone use its route
+claude-lock projects [add|remove FOLDER]   what the phone can give tasks to
+claude-lock task [new FOLDER TEXT|stop ID|next ID|again ID|remove ID|pause|go|stop-all]   (new: --own --plan --first)
 claude-lock phone control on | off   let paired phones read, answer, write to and start Claude sessions
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
 claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
@@ -470,6 +492,7 @@ defaults; most of them can be changed in the app.
 | `daily_report`, `daily_report_hour` | `false`, `21` | one summary a day, at this hour |
 | `kill_switch` | `true` | load the nftables kill-switch with the lock |
 | `api_enabled`, `api_port` | `false`, `8743` | phone access |
+| `project_dirs`, `tasks_at_once` | `[]`, `2` | [tasks](#tasks-for-your-projects): more folders to look for projects in, and how many tasks run at the same time |
 | `remote_sessions` | `false` | [control sessions](#sessions-from-the-phone) from the phone; switch it in the app or with `claude-lock phone control`, which also add the hooks |
 | `remote_notify_after` | `10` | seconds a question stays open before the phone gets a notification |
 | `telegram`, `telegram_listen`, `telegram_forward`, `telegram_proxy` | | the bot |
@@ -583,6 +606,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
+~/.local/share/claude-lock/venv/bin/python tests/test_tasks.py     # projects and tasks: real git, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_tailnet.py   # the Tailscale button, with a pretend Tailscale
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux

@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, learn, remote, sessions, system, tailnet, telegram, tokens, usage
+from . import config, files, learn, remote, projects, sessions, system, tailnet, tasks, telegram, tokens, usage
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -38,7 +38,8 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
        "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
        "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
-       "backups_auto", "send_report", "phone_control", "tailscale_on", "tailscale_off"}
+       "backups_auto", "send_report", "phone_control", "tailscale_on", "tailscale_off",
+       "projects_add", "projects_remove", "tasks_pause", "tasks_stop"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -957,6 +958,25 @@ class Controller:
     def tailscale_cancel() -> bool:
         b = _tailscale_busy()
         return bool(b) and system.interrupt(b["pid"])
+
+    # ---------- projects and tasks ----------
+    def tasks_status(self) -> dict:
+        """What the dialog of the desktop apps shows."""
+        on = bool(self.cfg.remote_sessions)
+        return {"on": on, "dirs": list(self.cfg.project_dirs), "found": len(projects.found(self.cfg)),
+                **(tasks.view(self.cfg) if on else {"paused": False, "at_once": self.cfg.tasks_at_once, "tasks": []})}
+
+    def projects_add(self, path: str, progress: Progress = _noop) -> str:
+        return projects.add_dir(path, self.cfg)
+
+    def projects_remove(self, path: str, progress: Progress = _noop) -> str:
+        return projects.remove_dir(path, self.cfg)
+
+    def tasks_pause(self, on: bool = True, progress: Progress = _noop) -> str:
+        return tasks.pause(on)
+
+    def tasks_stop(self, progress: Progress = _noop) -> str:
+        return tasks.stop_all()
 
     # ---------- Telegram ----------
     def telegram_status(self, check: bool = False) -> dict:

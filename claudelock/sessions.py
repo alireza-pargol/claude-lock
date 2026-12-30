@@ -478,13 +478,13 @@ def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: st
     return f"Resumed {label or sid[:8]} in {where}"
 
 
-def start(cwd: str, cfg: Config, prompt: str = "") -> tuple[str, str]:
+def start(cwd: str, cfg: Config, prompt: str = "", sid: str = "", more: list[str] | None = None) -> tuple[str, str]:
     """A new session in a folder: (its id, where it opened)."""
     import uuid
     if not os.path.isdir(cwd):
         raise system.OpError(f"That folder is gone: {cwd}")
-    sid = str(uuid.uuid4())
-    return sid, _launch(sid, ["--session-id", sid, *(["--", prompt] if prompt else [])], cwd, cfg, "",
+    sid = sid or str(uuid.uuid4())
+    return sid, _launch(sid, ["--session-id", sid, *(more or []), *(["--", prompt] if prompt else [])], cwd, cfg, "",
                         f"Claude · {Path(cwd).name}")
 
 

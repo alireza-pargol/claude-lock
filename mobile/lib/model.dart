@@ -15,6 +15,7 @@ class ComputerModel extends ChangeNotifier {
   Map<String, dynamic>? st;
   Map<String, dynamic>? hist;
   Map<String, dynamic>? usage; // tokens per day and project; null from a computer that does not count them
+  Map taskLine = const {}; // tasks for projects (1.8.0 and later); empty when there are none
   List<Map> events = [];
   List<Map>? profiles;
   List<Map> devices = [];
@@ -65,6 +66,15 @@ class ComputerModel extends ChangeNotifier {
       if (api.learnAddresses(s['addresses'] as List?) || computer.lastHost != _lastHost) {
         _lastHost = computer.lastHost;
         onSaved?.call();
+      }
+      if (s['tasks'] == null) {
+        taskLine = const {};
+      } else {
+        try {
+          taskLine = (await api.get('/v1/tasks')) as Map;
+        } on ApiError catch (_) {
+          // switched off this moment: the next status says so
+        }
       }
       _tell();
       if (all || DateTime.now().difference(_slowAt).inSeconds > 60) {
@@ -152,6 +162,10 @@ class ComputerModel extends ChangeNotifier {
 
   /// Questions and approvals in full, answered with `session-answer`.
   List<Map> get asks => ((remote['asks'] as List?) ?? const []).cast<Map>();
+
+  /// The computer knows projects and tasks.
+  bool get givesTasks => controls && s['tasks'] != null;
+  List<Map> get tasks => ((taskLine['tasks'] as List?) ?? const []).cast<Map>();
 
   /// Approvals read from a screen: only yes or no. Those that are in [asks] as well are left out.
   List<Map> get prompts => _list('prompts').where((p) => p['ask'] != true || !controls).toList();

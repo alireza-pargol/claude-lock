@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, config, files, remote, system, usage
+from . import __version__, config, files, projects, remote, system, tasks, usage
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -233,6 +233,14 @@ def make_handler(ctl, fails: _Fails):
         "session-move": session(lambda a: remote.takeover(text(a, "id"), ctl.cfg)),
         "session-open": session(lambda a: remote.reopen(text(a, "id"), ctl.cfg)),
         "session-new": session(lambda a: remote.start(text(a, "folder"), text(a, "text", False), ctl.cfg)),
+        "task-new": session(lambda a: tasks.add(text(a, "folder"), text(a, "text"), ctl.cfg, a.get("own") is True,
+                                                a.get("plan") is True, a.get("first") is True, text(a, "nonce", False))),
+        "task-cancel": session(lambda a: tasks.cancel(text(a, "id"))),
+        "task-first": session(lambda a: tasks.first(text(a, "id"))),
+        "task-again": session(lambda a: tasks.again(text(a, "id"), ctl.cfg)),
+        "task-clear": session(lambda a: tasks.clear(text(a, "id"))),
+        "tasks-pause": session(lambda a: tasks.pause(flag(a, "on"))),
+        "tasks-stop": session(lambda a: tasks.stop_all()),
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "backups-auto": lambda a: ctl.backups_auto(),
@@ -335,6 +343,7 @@ def make_handler(ctl, fails: _Fails):
                     return self._send(200, {
                         **snapshot_json(ctl.snapshot()), "addresses": addresses(), "device": dev["id"],
                         "version": __version__, "platform": "windows" if system.WINDOWS else "linux",
+                        "tasks": tasks.brief(ctl.cfg) if ctl.cfg.remote_sessions else None,
                         "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
                 if u.path == "/v1/devices":
                     return self._send(200, ctl.phone_status()["devices"])
@@ -383,6 +392,13 @@ def make_handler(ctl, fails: _Fails):
                         return self._send(200, remote.item(one("id"), max(0, int(one("at", "0"))), int(one("n", "0"))))
                     if u.path == "/v1/session/start":
                         return self._send(200, {"folders": remote.folders(), "past": remote.past()})
+                if u.path in ("/v1/projects", "/v1/project", "/v1/tasks"):
+                    remote.need(ctl.cfg)
+                    if u.path == "/v1/projects":
+                        return self._send(200, {"projects": projects.found(ctl.cfg, "fresh" in q)})
+                    if u.path == "/v1/project":
+                        return self._send(200, projects.detail(q.get("path", [""])[0], ctl.cfg))
+                    return self._send(200, tasks.view(ctl.cfg))
                 if u.path == "/v1/rules":
                     return self._send(200, RULES)
                 if u.path == "/v1/settings":
@@ -432,7 +448,7 @@ def make_handler(ctl, fails: _Fails):
 
 
 OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch",
-               "auto_connect", "daily_report", "daily_report_hour")
+               "auto_connect", "daily_report", "daily_report_hour", "tasks_at_once")
 _OPTION_OK = {
     "on_drop": lambda v: v in ("freeze", "kill"),
     "freeze_max": lambda v: type(v) is int and 60 <= v <= 7200,
@@ -442,6 +458,7 @@ _OPTION_OK = {
     "auto_connect": lambda v: type(v) is bool,
     "daily_report": lambda v: type(v) is bool,
     "daily_report_hour": lambda v: type(v) is int and 0 <= v <= 23,
+    "tasks_at_once": lambda v: type(v) is int and 1 <= v <= 6,
 }
 
 
@@ -492,6 +509,7 @@ def serve(ctl) -> None:
     print(f"[claude-lock api] listening on :{ctl.cfg.api_port} ({', '.join(addresses())}), "
           f"{len(devices())} paired device(s), fingerprint {fingerprint()[:16]}…", flush=True)
     remote.Announcer(ctl.cfg).start()
+    tasks.Runner(ctl.cfg).start()
     srv.serve_forever()
 
 

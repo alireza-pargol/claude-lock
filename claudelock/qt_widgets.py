@@ -22,8 +22,9 @@ I = {"lock": "\ue72e", "unlock": "\ue785", "wifi": "\ue701", "lan": "\ue839", "s
      "trash": "\ue74d", "send": "\ue724", "bell": "\uea8f", "terminal": "\ue756", "sync": "\ue895", "proxy": "\ue968",
      "traffic": "\ue8cb", "throne": "\ue713", "pin": "\ue707", "refresh": "\ue72c", "menu": "\ue700", "error": "\uea39",
      "stop": "\ue71a", "check": "\ue73e", "play": "\ue768", "question": "\ue9ce", "info": "\ue946", "warning": "\ue7ba",
-     "edit": "\ue70f", "down": "\ue70d", "up": "\ue70e", "tokens": "\ue945", "gauge": "\uec4a", "learn": "\ue7be"}
-EVENT_ICON = {"down": "error", "kill": "stop", "up": "check", "freeze": "pause", "resume": "play", "failover": "vpn",
+     "edit": "\ue70f", "down": "\ue70d", "up": "\ue70e", "tokens": "\ue945", "gauge": "\uec4a", "learn": "\ue7be",
+     "folder": "\ue8b7"}
+EVENT_ICON = {"done": "check", "failed": "error", "down": "error", "kill": "stop", "up": "check", "freeze": "pause", "resume": "play", "failover": "vpn",
               "exit": "pin", "link": "lan", "telegram": "send", "phone": "phone", "prompt": "question", "lock": "lock",
               "unlock": "unlock", "wifi": "wifi", "profile": "vpn", "sync": "sync", "throne": "refresh",
               "tokens": "tokens", "learn": "learn", "report": "gauge"}
@@ -357,6 +358,10 @@ class Rows(QVBoxLayout):
                 x.hide()
                 x.deleteLater()
         self.lines()
+
+    def clear(self) -> None:
+        for w, _ in list(self.items):
+            self.drop(w)
 
     def lines(self) -> None:
         first = True

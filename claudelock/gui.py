@@ -19,7 +19,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import remote, sessions, system, tailnet, usage  # noqa: E402
+from . import remote, sessions, system, tailnet, tasks, usage  # noqa: E402
 from . import traymenu  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
@@ -890,6 +890,11 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.r_tail.connect("activated", lambda *_: self.tailscale_dialog())
         self.g_phone.add(self.r_tail)
         self.tail_at = 0.0
+        self.r_tasks = Adw.ActionRow(title=tasks.TITLE, subtitle=tasks.HELP, activatable=True)
+        self.r_tasks.add_prefix(Gtk.Image(icon_name="folder-symbolic"))
+        self.r_tasks.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.r_tasks.connect("activated", lambda *_: self.tasks_dialog())
+        self.g_phone.add(self.r_tasks)
         self.dev_rows: list = []
         self.dev_key = None
         return self.g_phone
@@ -914,6 +919,100 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.b_tail.set_label("ready" if d["ready"] else "connected")
         self.b_tail.set_css_classes(["badge", "green" if d["ready"] else "blue"])
         return False
+
+    def render_tasks(self, then=None):
+        def work():
+            try:
+                d = self.ctl.tasks_status()
+            except (OSError, OpError):
+                return
+            GLib.idle_add(lambda: self.r_tasks.set_subtitle(GLib.markup_escape_text(tasks.summary(d))) and False)
+            if then:
+                GLib.idle_add(then, d)
+        threading.Thread(target=work, daemon=True).start()
+
+    def tasks_dialog(self):
+        dlg = Adw.Dialog(title=tasks.TITLE, content_width=520, content_height=640)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        page = Adw.PreferencesPage()
+        g_line = Adw.PreferencesGroup(title="Tasks", description="Given on the phone: Sessions → Task for a project")
+        halt = Gtk.Button(label="Stop all", valign=Gtk.Align.CENTER, visible=False)
+        halt.add_css_class("destructive-action")
+        halt.connect("clicked", lambda *_: (halt.set_sensitive(False), self.act(self.ctl.tasks_stop)))
+        rest = Gtk.Button(label="Pause", valign=Gtk.Align.CENTER, visible=False)
+        rest.connect("clicked", lambda *_: (rest.set_sensitive(False), self.act(self.ctl.tasks_pause, not have["paused"])))
+        both = Gtk.Box(spacing=8)
+        both.append(rest)
+        both.append(halt)
+        g_line.set_header_suffix(both)
+        g_dirs = Adw.PreferencesGroup(title="Look for projects in", description="The folders you trust in Claude Code are always searched. "
+                                      "A project outside them has to be trusted once: start Claude there")
+        add = Gtk.Button(label="Add folder", valign=Gtk.Align.CENTER)
+        add.connect("clicked", lambda *_: pick())
+        g_dirs.set_header_suffix(add)
+        page.add(g_line)
+        page.add(g_dirs)
+        tv.set_content(page)
+        dlg.set_child(tv)
+        have = {"key": None, "rows": [], "open": True, "paused": False}
+
+        def pick():
+            def chosen(fd, res):
+                try:
+                    f = fd.select_folder_finish(res)
+                except GLib.Error:                     # closed without choosing
+                    return
+                if f and f.get_path():
+                    self.act(self.ctl.projects_add, f.get_path())
+            Gtk.FileDialog(title="A folder with projects in it").select_folder(self, None, chosen)
+
+        def show(d):
+            if not have["open"]:
+                return False
+            have["paused"] = d["paused"]
+            rest.set_visible(d["on"] and (d["paused"] or any(t["state"] == "waiting" for t in d["tasks"])))
+            rest.set_label("Go on" if d["paused"] else "Pause")
+            halt.set_visible(any(t["state"] == "running" for t in d["tasks"]))
+            rest.set_sensitive(True)
+            halt.set_sensitive(True)
+            key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"]) for t in d["tasks"]])
+            if have["key"] == key:
+                return False
+            have["key"] = key
+            for g, r in have["rows"]:
+                g.remove(r)
+            have["rows"] = []
+
+            def put(g, title, sub="", *suffix):
+                r = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(sub), title_lines=2, subtitle_lines=2)
+                for w in suffix:
+                    r.add_suffix(w)
+                g.add(r)
+                have["rows"].append((g, r))
+            for t in d["tasks"][:12]:
+                put(g_line, t["title"], f"{t['name']} · {t['why'] or t['note'] or t['branch'] or t['text']}".splitlines()[0],
+                    badge(tasks.WORDS[t["now"]], {"done": "green", "failed": "red", "asks": "red", "running": "amber", "frozen": "blue"}.get(t["now"], "")))
+            if not d["tasks"]:
+                put(g_line, "No task", "" if d["on"] else f"Switch on “{remote.TITLE}” first")
+            for x in d["dirs"]:
+                b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="No longer search here")
+                b.add_css_class("flat")
+                b.connect("clicked", lambda _b, x=x: self.act(self.ctl.projects_remove, x))
+                put(g_dirs, os.path.basename(x) or x, x, b)
+            if not d["dirs"]:
+                put(g_dirs, "No other folder", f"{d['found']} project{'s' if d['found'] != 1 else ''} found")
+            return False
+
+        def refresh():
+            if have["open"]:
+                self.render_tasks(show)
+            return have["open"]
+
+        dlg.connect("closed", lambda *_: have.update(open=False))
+        dlg.present(self)
+        refresh()
+        GLib.timeout_add_seconds(2, refresh)
 
     def tailscale_dialog(self):
         dlg = Adw.Dialog(title=tailnet.TITLE, content_width=480, content_height=720)   # the steps arrive later: it would open too small
@@ -987,6 +1086,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
     def _show_phone(self, d):
         if time.monotonic() - self.tail_at > 60:
             self.render_tailscale()
+        self.render_tasks()
         self.updating = True
         try:
             self.sw_phone.set_active(d["enabled"])

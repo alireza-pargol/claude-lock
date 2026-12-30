@@ -86,6 +86,9 @@ class Config:
     api_port: int = 8743
     # control Claude's sessions from the phone: only ever switched on at this computer (it installs hooks)
     remote_sessions: bool = False
+    # tasks for projects, given from the phone; projects are found below the folders you trust in Claude Code and these
+    project_dirs: list = field(default_factory=list)
+    tasks_at_once: int = 2                    # how many run at the same time; the rest waits in line
     remote_notify_after: int = 10             # seconds a question stays unanswered before the phone is told
 
     # Telegram: your own bot (set it up in the app or with `claude-lock telegram setup`)

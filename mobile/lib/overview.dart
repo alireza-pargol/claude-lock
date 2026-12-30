@@ -229,6 +229,7 @@ class Overview extends StatelessWidget {
     'prompt': Icons.help_outline_rounded,
     'answered': Icons.question_answer_outlined,
     'done': Icons.task_alt_rounded,
+    'failed': Icons.error_outline_rounded,
     'tokens': Icons.savings_outlined,
     'learn': Icons.school_outlined,
     'report': Icons.event_note_rounded,

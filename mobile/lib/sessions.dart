@@ -6,6 +6,7 @@ import 'guard.dart';
 import 'model.dart';
 import 'overview.dart';
 import 'session.dart';
+import 'tasks.dart';
 import 'widgets.dart';
 
 class SessionsScreen extends StatelessWidget {
@@ -21,7 +22,11 @@ class SessionsScreen extends StatelessWidget {
       if (m.controls)
         Padding(
           padding: const EdgeInsets.only(top: 14),
-          child: FilledButton.icon(
+          child: Wrap(spacing: 10, runSpacing: 4, children: [
+            if (m.givesTasks)
+              FilledButton.icon(
+                  onPressed: () => ProjectsScreen.open(context, m), icon: const Icon(Icons.add_task_rounded), label: const Text('Task for a project')),
+            FilledButton.tonalIcon(
               onPressed: () async {
                 if (await Guard.instance.pass(context) && context.mounted) {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => StartScreen(m)));
@@ -29,6 +34,7 @@ class SessionsScreen extends StatelessWidget {
               },
               icon: const Icon(Icons.add_rounded),
               label: const Text('Start or reopen a session')),
+          ]),
         )
       else if (m.st?['remote'] != null)
         const Section(title: 'Read and control sessions', children: [
@@ -39,6 +45,7 @@ class SessionsScreen extends StatelessWidget {
                 'Claude Lock → Phone → Control sessions, or: claude-lock phone control on'),
           ),
         ]),
+      if (m.givesTasks) TaskSection(m),
       Section(
         title: 'Running',
         subtitle: live.isEmpty ? 'None' : '${live.length} session${live.length == 1 ? '' : 's'}',

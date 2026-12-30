@@ -15,10 +15,10 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QPixmap, QShortcut
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, remote, sessions, system, tailnet, traymenu, usage
+from . import __version__, config, remote, sessions, system, tailnet, tasks, traymenu, usage
 from .config import CONFIG_FILE, STATE_DIR
 from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
@@ -191,6 +191,65 @@ class TailscaleDialog(QDialog):
             more = [button("Open", lambda _c=False, u=s["url"]: system.open_url(u), "flat")] if s["url"] and s["key"] != "install" else []
             self.group.rows.add(Row(s["title"], s["text"], "", *more, Badge("done", "green") if s["done"] else Badge("to do", "amber")))
         self.v.insertWidget(1, self.group)
+        self.adjustSize()
+
+    def done(self, r: int) -> None:
+        self.timer.stop()
+        super().done(r)
+
+
+class TasksDialog(QDialog):
+    """The line of tasks from the phone, and the folders its projects are looked for in."""
+
+    def __init__(self, win: Window):
+        super().__init__(win)
+        self.win, self.key, self.paused = win, None, False
+        self.setWindowTitle(tasks.TITLE)
+        self.setFixedWidth(540)
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(24, 18, 24, 22)
+        self.v.setSpacing(16)
+        self.rest = button("Pause", lambda: self.win.act(self.win.ctl.tasks_pause, not self.paused))
+        self.halt = button("Stop all", lambda: self.win.act(self.win.ctl.tasks_stop), "red")
+        self.rest.hide()
+        self.halt.hide()
+        self.line = Group("Tasks", "Given on the phone: Sessions → Task for a project", self.rest, self.halt)
+        self.dirs = Group("Look for projects in", "The folders you trust in Claude Code are always searched. A project outside them has to "
+                          "be trusted once: start Claude there", button("Add folder", self.pick))
+        self.v.addWidget(self.line)
+        self.v.addWidget(self.dirs)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(2000)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.win.render_tasks(self.show_state)
+
+    def pick(self) -> None:
+        if d := QFileDialog.getExistingDirectory(self, "A folder with projects in it"):
+            self.win.act(self.win.ctl.projects_add, os.path.normpath(d))
+
+    def show_state(self, d: dict) -> None:
+        self.paused = d["paused"]
+        self.rest.setVisible(d["on"] and (d["paused"] or any(t["state"] == "waiting" for t in d["tasks"])))
+        self.rest.setText("Go on" if d["paused"] else "Pause")
+        self.halt.setVisible(any(t["state"] == "running" for t in d["tasks"]))
+        key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"]) for t in d["tasks"]])
+        if key == self.key:
+            return
+        self.key = key
+        self.line.rows.clear()
+        self.dirs.rows.clear()
+        for t in d["tasks"][:8]:
+            self.line.rows.add(Row(t["title"], f"{t['name']} · {t['why'] or t['note'] or t['branch'] or t['text']}".splitlines()[0][:140], "",
+                                   Badge(tasks.WORDS[t["now"]], {"done": "green", "failed": "red", "asks": "red", "running": "amber", "frozen": "blue"}.get(t["now"], ""))))
+        if not d["tasks"]:
+            self.line.rows.add(Row("No task", "" if d["on"] else f"Switch on “{remote.TITLE}” first"))
+        for x in d["dirs"]:
+            self.dirs.rows.add(Row(os.path.basename(x) or x, x, "", icon_button("trash", lambda x=x: self.win.act(self.win.ctl.projects_remove, x), "No longer search here")))
+        if not d["dirs"]:
+            self.dirs.rows.add(Row("No other folder", f"{d['found']} project{'s' if d['found'] != 1 else ''} found"))
         self.adjustSize()
 
     def done(self, r: int) -> None:
@@ -667,6 +726,7 @@ class Window(traymenu.Actions, QMainWindow):
         self.r_tail = self.g_phone.rows.add(Row(tailnet.TITLE, tailnet.HELP, "vpn", self.b_tail, Glyph("next", 12),
                                                 on_click=self.tailscale_dialog))
         self.tail_at = 0.0
+        self.r_tasks = self.g_phone.rows.add(Row(tasks.TITLE, tasks.HELP, "folder", Glyph("next", 12), on_click=self.tasks_dialog))
         return self.g_phone
 
     def build_telegram(self) -> QWidget:
@@ -1216,6 +1276,7 @@ class Window(traymenu.Actions, QMainWindow):
     def _show_phone(self, d: dict) -> None:
         if time.monotonic() - self.tail_at > 60:
             self.render_tailscale()
+        self.render_tasks()
         self.sw_phone.set(self.intent.get("phone", d["enabled"]))
         self.sw_control.set(self.intent.get("control", d["control"]["on"]))
         self.sw_control.set_sub(remote.MISSING if d["control"]["on"] and not d["control"]["ready"] else remote.HELP)
@@ -1461,6 +1522,20 @@ class Window(traymenu.Actions, QMainWindow):
             if Ask(self, f"Switch Claude to {p.name}?", body, "Switch").exec():
                 self.act(self.ctl.set_profile, p.id)
         ProfileDialog(self, self.current(), picked).exec()
+
+    def render_tasks(self, then=None) -> None:
+        def work():
+            try:
+                d = self.ctl.tasks_status()
+            except (OSError, OpError):
+                return
+            self.later(self.r_tasks.set_sub, tasks.summary(d))
+            if then:
+                self.later(then, d)
+        threading.Thread(target=work, daemon=True).start()
+
+    def tasks_dialog(self) -> None:
+        TasksDialog(self).exec()
 
     def tailscale_dialog(self) -> None:
         TailscaleDialog(self).exec()
