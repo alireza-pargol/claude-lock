@@ -11,6 +11,8 @@ Rules for all of them:
 
 ## 1. Tailscale with one button (1.7.0)
 
+Built. Tried on a real Linux computer and Android phone; on Windows by the automated tests only.
+
 Reach the computer from anywhere, and let the phone use the computer's route, without a terminal.
 
 - One button on the computer: installs Tailscale, signs in, offers the computer as exit node. The two things only
@@ -41,6 +43,6 @@ Find a project on the computer, hand it a task, see the result.
 ## 4. The phone on its own feet
 
 - The computer or Throne is gone while the phone goes out through it: the phone says so at once, and which button
-  brings back its own route.
+  brings back its own route. (*This phone* already says it when it is opened; an alert by itself is missing.)
 - Find out why ordinary sites stay silent on the phone when Throne on the computer is closed, then fix or say so.
 - An exit node on Windows.

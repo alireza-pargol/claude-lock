@@ -182,6 +182,26 @@ begin({"BackendState": "NeedsLogin"})
 ok("Nobody signed in" in refused(tailnet.sign_in, lambda m: None, lambda u: None, 3), "nobody signs in: it stops waiting")
 
 print("cancel, with the action as the process it really is")
+p = subprocess.Popen([sys.executable, "-c", """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+from claudelock import core, system
+system.arm_cancel(core._on_term)
+class Slow:
+    def __del__(self):
+        print(os.getpid(), flush=True)
+        end = time.monotonic() + 3
+        while time.monotonic() < end: time.sleep(.01)
+try:
+    x = Slow(); del x
+    time.sleep(20); print("lost")
+except core.Cancelled: print("cancelled")
+""", str(Path(__file__).resolve().parents[1])], stdout=subprocess.PIPE, text=True)
+pid = int(p.stdout.readline())
+t0 = time.monotonic()
+system.interrupt(pid)
+said = p.communicate(timeout=40)[0].strip()
+ok(said == "cancelled" and time.monotonic() - t0 < 5, "it also arrives while Python is cleaning something up", (said, time.monotonic() - t0))
 begin({"BackendState": "NeedsLogin"})
 bins = TMP / "bin"
 bins.mkdir()

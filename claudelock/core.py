@@ -50,7 +50,19 @@ class Cancelled(OpError):
 
 
 def _on_term(*_a):
+    sys.unraisablehook = _swallowed
     raise Cancelled("Cancelled")
+
+
+def _swallowed(u) -> None:
+    """Python drops an exception that lands while an object is being cleaned up. A cancel must not get lost: again."""
+    if isinstance(u.exc_value, Cancelled):
+        import threading
+        threading.Timer(0.05, system.interrupt, (os.getpid(),)).start()
+    else:
+        sys.__unraisablehook__(u)
+
+
 EVENTS = STATE_DIR / "events.jsonl"
 WATCHDOG_STATE = STATE_DIR / "watchdog.json"
 SERVICE_FILE = Path.home() / ".config/systemd/user/claude-lock.service"
