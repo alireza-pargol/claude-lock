@@ -32,6 +32,7 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(true)
                 }
                 "vpnApps" -> result.success(vpnApps())
+                "hasApp" -> result.success(packageManager.getLaunchIntentForPackage(call.arguments as String) != null)
                 "openApp" -> {
                     val open = packageManager.getLaunchIntentForPackage(call.arguments as String)
                     if (open == null) {

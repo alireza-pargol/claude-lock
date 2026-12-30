@@ -233,6 +233,8 @@ class FakeChecks extends PhoneChecks {
   @override
   Future<bool?> carriesAll() async => all;
   @override
+  Future<bool?> hasApp(String package) async => apps.any((a) => a.package == package);
+  @override
   bool get canOpenVpn => true;
   @override
   Future<List<VpnApp>> vpnApps() async => apps;

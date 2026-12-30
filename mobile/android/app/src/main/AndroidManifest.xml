@@ -96,5 +96,7 @@
         <intent>
             <action android:name="android.net.VpnService"/>
         </intent>
+        <!-- by name too: some phones (Xiaomi) hide the list of apps -->
+        <package android:name="com.tailscale.ipn"/>
     </queries>
 </manifest>

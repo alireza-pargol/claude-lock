@@ -88,7 +88,7 @@ class PhoneChecks {
   /// Whether that VPN app is on this phone. Null: this phone does not tell (iOS).
   Future<bool?> hasApp(String package) async {
     try {
-      return (await vpnApps()).any((a) => a.package == package);
+      return await _system.invokeMethod<bool>('hasApp', package);
     } on MissingPluginException {
       return null;
     }

@@ -86,7 +86,9 @@ elif a[0] == "up":
     if d.get("broken"): sys.exit("backend error: no such luck")
     if d["st"]["BackendState"] == "NeedsLogin":
         d["st"]["AuthURL"] = "https://login.tailscale.com/a/abc"; save(d)
-        while not os.path.exists(F + ".signed"): time.sleep(.05)
+        while not os.path.exists(F + ".signed"):
+            if not os.path.exists(F): sys.exit()          # the test is over
+            time.sleep(.05)
         d = load()
     d["st"].update(BackendState="Running", AuthURL=""); save(d)
 ''', encoding="utf-8")
@@ -205,6 +207,8 @@ if not system.WINDOWS:
     ok(refused(ctl.tailscale_on) and not sudo, "a page that is not the installer never runs as root")
 system.run = real_run
 
+STATE.unlink(missing_ok=True)
+time.sleep(.5)
 shutil.rmtree(TMP, ignore_errors=True)
 print("\n" + (f"{len(failed)} FAILED: {failed}" if failed else "all good"))
 sys.exit(bool(failed))
