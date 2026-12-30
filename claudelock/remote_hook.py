@@ -323,7 +323,7 @@ def main(argv):
                 or not re.fullmatch(r"[0-9A-Za-z-]{8,64}", d.get("session_id") or "")):
             return 0
         for s in (sys.stdout, sys.stderr):
-            s.reconfigure(encoding="utf-8", errors="replace")
+            s.reconfigure(encoding="utf-8", errors="replace", newline="\n")
         return {"listen": listen, "ask": ask, "halt": halt}[what](base, d)
     except KeyboardInterrupt:
         return 0
