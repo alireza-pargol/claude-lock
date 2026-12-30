@@ -115,7 +115,7 @@ def fake_sudo(cmd, input=None, timeout=120):
 
 tailnet.binary = lambda: str(exe) if exe.exists() else None
 tailnet.FORWARD, tailnet.SYSCTL = FWD, str(TMP / "sysctl.conf")
-tailnet.tun_on = lambda: True
+real_tun_on, tailnet.tun_on = tailnet.tun_on, lambda: True
 system.sudo = fake_sudo
 system.killswitch_current = lambda ranges: True
 if system.WINDOWS:
@@ -180,7 +180,7 @@ if system.WINDOWS:
     ok(applied == ["172.19.0.1"] and ctl.tailscale_status()["ready"], "and it does it", applied)
     system.tunnel_ip = lambda: "172.31.0.1"
     ok(ctl.tailscale_status()["next"] == "guard", "Throne's tunnel has another address now: said")
-    system.tunnel_ip = lambda: ""
+    system.tunnel_ip, tailnet.tun_on = lambda: "", real_tun_on
     ok(ctl.tailscale_status()["next"] == "tun", "TUN mode off: said first")
     system.tunnel_ip = lambda: "172.19.0.1"
 
