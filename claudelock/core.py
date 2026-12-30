@@ -950,7 +950,7 @@ class Controller:
         return msg
 
     def tailscale_off(self, progress: Progress = _noop) -> str:
-        msg = tailnet.turn_off()
+        msg = tailnet.turn_off(self.cfg)
         event("phone", msg)
         return msg
 

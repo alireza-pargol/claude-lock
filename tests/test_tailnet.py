@@ -34,8 +34,8 @@ ST = {"BackendState": "Running", "Self": {"TailscaleIPs": ["fd7a::1", "100.1.1.1
 NET = {"DNS": {"Resolvers": [{"Addr": "1.1.1.1", "UseWithExitNode": True}]}}
 
 
-def read(installed=True, st=ST, routes=ALL, net=NET, forward=True, tun=True, guard=True, can_exit=True):
-    return tailnet.read(installed, st, {"AdvertiseRoutes": routes}, net, forward, tun, guard, can_exit)
+def read(installed=True, st=ST, routes=ALL, net=NET, forward=True, tun=True, guard=True, fix=False):
+    return tailnet.read(installed, st, {"AdvertiseRoutes": routes}, net, forward, tun, guard, fix)
 
 
 print("the steps")
@@ -53,8 +53,9 @@ for want, button, kw in [
     ok(d["next"] == want and bool(d["button"]) == button and not d["ready"], f"missing: {want} {list(kw)}", d)
 ok("dns" not in [s["key"] for s in read(net={})["steps"]], "an older Tailscale that does not tell its DNS is not held against it")
 ok("guard" not in [s["key"] for s in read(guard=None)["steps"]], "no kill-switch wanted: no step for it")
-d = read(can_exit=False, routes=None, net={}, tun=None, guard=None, forward=True)
-ok(d["ready"] and [s["key"] for s in d["steps"]] == ["install", "login", "phone"], "a computer that is only reached: three steps", d)
+d = read(guard=False, fix=True)
+ok(d["next"] == "guard" and d["button"] and "button" in next(s for s in d["steps"] if s["key"] == "guard")["text"], "Windows: the button puts the kill-switch right", d)
+ok(read(st={**ST, "Self": {**ST["Self"], "DNSName": "desk.tail1.ts.net."}})["name"] == "desk", "the name the phone's Tailscale knows it by")
 ok(read(st={"BackendState": "NeedsMachineAuth"})["steps"][1]["url"].startswith(tailnet.CONSOLE), "approval opens the console")
 for junk in ({"Self": None}, {"Self": [], "Peer": {"x": None}}, {"BackendState": "Running", "Self": {}, "Peer": {}}):
     ok(not read(st=junk)["ready"], f"junk is no reason to fall over: {junk}")
@@ -117,6 +118,8 @@ tailnet.FORWARD, tailnet.SYSCTL = FWD, str(TMP / "sysctl.conf")
 tailnet.tun_on = lambda: True
 system.sudo = fake_sudo
 system.killswitch_current = lambda ranges: True
+if system.WINDOWS:
+    system.tunnel_ip, system.killswitch_there = lambda: "172.19.0.1", lambda: True
 opened = []
 system.open_url = opened.append
 ctl = core.Controller()
@@ -162,20 +165,47 @@ d = ctl.tailscale_status()
 ok(out and "Ready" in out[0] and d["ready"] and not d["busy"], "signed in: the rest happens by itself", (out, d))
 log = LOG.read_text()
 ok("--accept-dns=false" in log, "the computer keeps its own DNS", log)
-if tailnet.EXIT:
-    ok(log.index("up ") < log.index("--advertise-exit-node=true"), "offered after the sign-in, which drops earlier settings", log)
-    ok(tailnet.forwarding(), "traffic may pass through")
-    Path(tailnet.SYSCTL).touch()
+ok(log.index("up ") < log.index("--advertise-exit-node=true"), "offered after the sign-in, which drops earlier settings", log)
+ok(tailnet.forwarding(), "traffic may pass through")
+Path(tailnet.SYSCTL).touch()
+if system.WINDOWS:
+    ok(not sudo and ctl.cfg.phone_through == "172.19.0.1", "Windows: the firewall is told Throne's tunnel", (sudo, ctl.cfg.phone_through))
+    current, applied = {"v": False}, []
+    system.killswitch_current = lambda ranges: current["v"]
+    system.killswitch_apply = lambda ranges, interactive=True: applied.append(ctl.cfg.phone_through) or current.update(v=True)
+    ctl.cfg.phone_through = ""
+    d = ctl.tailscale_status()
+    ok(d["next"] == "guard" and d["button"], "a rule that does not know the tunnel yet: the button's work", d)
+    ctl.tailscale_on()
+    ok(applied == ["172.19.0.1"] and ctl.tailscale_status()["ready"], "and it does it", applied)
+    system.tunnel_ip = lambda: "172.31.0.1"
+    ok(ctl.tailscale_status()["next"] == "guard", "Throne's tunnel has another address now: said")
+    system.tunnel_ip = lambda: ""
+    ok(ctl.tailscale_status()["next"] == "tun", "TUN mode off: said first")
+    system.tunnel_ip = lambda: "172.19.0.1"
+
+    def no(ranges, interactive=True):
+        raise system.OpError("you said No")
+
+    def yes(ranges, interactive=True):
+        current["v"] = True
+
+    system.killswitch_apply, current["v"], ctl.cfg.phone_through = no, False, ""
+    ok("said No" in refused(ctl.tailscale_on) and ctl.cfg.phone_through == "", "No in the prompt: nothing is noted as done")
+    system.killswitch_apply = yes
+    ctl.tailscale_on()
+    current["v"] = False
+    ctl.tailscale_off()
+    ok(ctl.cfg.phone_through == "" and current["v"] and not ctl.tailscale_status()["offered"], "off: the tunnel is closed for the phone again")
+else:
     ctl.tailscale_off()
     ok(not ctl.tailscale_status()["offered"] and any("rm" in c for c in sudo), "off: no longer offered, and the setting is gone")
-    begin({"BackendState": "Running"}, refuse=True)
-    ctl.tailscale_on()
-    ok(ctl.tailscale_status()["ready"], "signed in long ago by root: it takes charge first")
-    begin({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.1.1.1"]}})
-    msg = ctl.tailscale_on()
-    ok(opened == [f"{tailnet.CONSOLE}/machines/100.1.1.1"] and "Next" in msg, "not allowed yet: the console opens on this computer", (opened, msg))
-else:
-    ok("advertise" not in log and not sudo, "Windows: reached only, no route offered", log)
+begin({"BackendState": "Running"}, refuse=True)
+ctl.tailscale_on()
+ok(ctl.tailscale_status()["ready"], "signed in long ago by root: it takes charge first")
+begin({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.1.1.1"]}})
+msg = ctl.tailscale_on()
+ok(opened == [f"{tailnet.CONSOLE}/machines/100.1.1.1"] and "Next" in msg, "not allowed yet: the console opens on this computer", (opened, msg))
 begin({"BackendState": "NeedsLogin"}, broken=True)
 ok("no such luck" in refused(ctl.tailscale_on) and not ctl.tailscale_status()["busy"], "what Tailscale says when it fails is passed on")
 begin({"BackendState": "NeedsLogin"})

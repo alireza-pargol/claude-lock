@@ -79,6 +79,20 @@ system.HOSTS = winadmin.HOSTS = hosts
 calls: list = []
 fake_pids: list[int] = []
 fw: dict[str, list] = {}
+through = {"v": ""}
+
+
+def fw_rules(name, text=lambda r: r):
+    """What Windows would have stored for the rules in fw."""
+    to, base = fw.get(name, []), {"Action": ["Block"], "Active": ["TRUE"], "Dir": ["Out"], "Name": [name]}
+    v4, v6 = [r for r in to if ":" not in r], [r for r in to if ":" in r]
+    if not to:
+        return []
+    if not through["v"]:
+        return [{**base, "RA4": v4, "RA6": v6}]
+    return [{**base, "RA4": v4, "LA4": winadmin.all_but(through["v"])}, {**base, "RA6": v6}]
+
+
 metric = {"v": ("-1", "-1")}
 running = {"v": True}
 svc_state = {"active": False}
@@ -92,7 +106,8 @@ def fake_admin(verb, *args):
     if verb.startswith("hosts_"):
         return winadmin.run_verb(verb, list(args))       # on the temp file
     if verb == "ks_apply":
-        fw[winadmin.KS_RULE] = args[0]
+        fw[winadmin.KS_RULE] = list(args[0])
+        through["v"] = args[1]
     if verb == "ks_remove":
         fw.pop(winadmin.KS_RULE, None)
     if verb == "phone_open":
@@ -117,6 +132,7 @@ REAL = SimpleNamespace(call=system.admin.call, svc=system.svc, active=system.svc
                        pids=system.claude_pids, state=sessions._proc_state, check=system.proxy_check, run=system.run)
 system.admin.call = fake_admin
 winadmin.rule_text = lambda name: " ".join(fw.get(name, []))
+winadmin.rules = fw_rules
 system.port_listening = lambda port: running["v"]
 system.killswitch_active = lambda ranges: (winadmin.KS_RULE in fw) or None
 system.claude_pids = lambda: list(fake_pids)
@@ -443,8 +459,33 @@ app.exec()
     winproc.throne = real_throne
     fake = SimpleNamespace(cmdline=lambda: ["Throne.exe", "-wait_pid=44", "-tray", "-appdata", "data"], cwd=lambda: str(db.parent))
     ok(winproc.throne_args(fake) == ["-appdata", str(db.parent.parent)], "its options are kept, a relative data folder made absolute")
-    winadmin.rule_text = lambda n: "RemoteIP:   160.79.104.0-160.79.105.255,2607:6bc0::/48\nGrouping: 12:30"
-    ok(winsys._ks_covers(["160.79.104.0/23", "2607:6BC0::/48"]) and not winsys._ks_covers(["8.8.8.0/24"]), "the firewall rule is read however Windows writes it")
+    A, AT = ["160.79.104.0/23", "2607:6BC0::/48"], {"Action": ["Block"], "Active": ["TRUE"], "Dir": ["Out"]}
+    real_rules, stored = winadmin.rules, {"v": []}
+    winadmin.rules = lambda name: stored["v"]
+    for how, r in (("a mask", {"RA4": ["160.79.104.0/255.255.254.0"]}), ("a range", {"RA4": ["160.79.104.0-160.79.105.255"]})):
+        stored["v"] = [{**AT, **r, "RA6": ["2607:6bc0::/48"]}]
+        ok(winsys.killswitch_current(A) and not winsys.killswitch_current(["8.8.8.0/24"]), f"the firewall rule is read: {how}")
+    for what, r in (("switched off", {"Active": ["FALSE"]}), ("for one program", {"App": ["x.exe"]}), ("for one kind of network", {"IFType": ["Lan"]}),
+                    ("from some addresses only", {"LA4": ["10.0.0.0/8"]}), ("allows", {"Action": ["Allow"]})):
+        stored["v"] = [{**AT, "RA4": [A[0]], "RA6": [A[1]], **r}]
+        ok(not winsys.killswitch_current(A), f"a rule that is {what} does not count")
+    real_load = config.load
+    config.load = lambda: SimpleNamespace(phone_through="172.19.0.1")
+    v4, v6 = {**AT, "RA4": [A[0]], "LA4": ["0.0.0.0-172.19.0.0", "172.19.0.2-255.255.255.255"]}, {**AT, "RA6": [A[1]]}
+    stored["v"] = [v4, v6]
+    ok(winsys.killswitch_current(A), "all but the tunnel's address: complete")
+    stored["v"] = [v4]
+    ok(not winsys.killswitch_current(A), "IPv6 forgotten: not complete")
+    stored["v"] = [{**AT, "RA4": [A[0]], "RA6": [A[1]]}]
+    ok(not winsys.killswitch_current(A), "a rule that does not know the tunnel yet: not the current one")
+    for junk in ("", "x", "1.2.3", None):
+        config.load = lambda: SimpleNamespace(phone_through=junk)
+        ok(winsys._through() == "" and winsys.killswitch_current(A), f"junk in the settings opens nothing: {junk!r}")
+    config.load, winadmin.rules = real_load, real_rules
+    ok(winadmin.all_but("172.19.0.1") == ["0.0.0.0-172.19.0.0", "172.19.0.2-255.255.255.255"], "every address but one")
+    card = next(a.address for addrs in psutil.net_if_addrs().values() for a in addrs if a.family == 2 and not a.address.startswith("127."))
+    ok(winadmin.may_pass("172.19.0.1") and not any(map(winadmin.may_pass, (card, "127.0.0.1", "8.8.8.8", "0.0.0.0/0", "x"))),
+       "only a tunnel's address can be let through, never a network card's", card)
 
     print("which programs are Claude Code")
     H = str(Path.home())

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import system, winadmin, winapi, winproc
+from . import config, system, winadmin, winapi, winproc
 
 __all__ = [
     "CURL", "HOSTS", "HOSTS_NAME", "KS_LABEL", "KS_TOOL", "KS_BY", "run", "self_cmd", "pid_alive", "proc_state",
@@ -24,7 +24,7 @@ __all__ = [
     "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "open_url", "svc",
     "svc_active", "svc_enabled", "svc_register", "links", "iface_up", "vpn_ips", "phone_port", "no_conns_note", "default_iface",
     "sockets_to", "link_up", "nm_connection", "nm_metrics", "nm_set_metric", "direct_sockets", "killswitch_apply",
-    "killswitch_remove", "killswitch_active", "killswitch_current", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
+    "killswitch_remove", "killswitch_active", "killswitch_current", "killswitch_there", "tunnel_ip", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
     "powershell"]
 
 NO_WINDOW = 0x08000000
@@ -366,7 +366,8 @@ def no_conns_note(profile) -> str:
 
 
 def direct_sockets(ranges: list[str]) -> int:
-    return sum(1 for c in _tcp() if c.raddr and c.status == psutil.CONN_ESTABLISHED
+    mine = _through()                                  # the phone's, on their way into Throne's tunnel: not direct
+    return sum(1 for c in _tcp() if c.raddr and c.status == psutil.CONN_ESTABLISHED and not (mine and c.laddr.ip == mine)
                and system._in_ranges(c.raddr.ip, ranges))
 
 
@@ -433,29 +434,66 @@ def phone_port(port: int, on: bool) -> str:
 
 
 # ---------- kill-switch ----------
-def _ks_covers(ranges: list[str]) -> bool:
-    """The rule is there and holds every range. Compared as networks: Windows may write them differently."""
+def _nets(texts: list[str]) -> set:
+    """Firewall addresses as networks: Windows writes a mask, a range or a prefix."""
     import ipaddress
-    have = []
-    for t in re.findall(r"[0-9a-fA-F:.]+(?:[/-][0-9a-fA-F:.]+)?", winadmin.rule_text(winadmin.KS_RULE)):
+    res = []
+    for t in texts:
         try:
             if "-" in t:
-                have += ipaddress.summarize_address_range(*map(ipaddress.ip_address, t.split("-")))
+                res += ipaddress.summarize_address_range(*map(ipaddress.ip_address, t.split("-")))
             else:
-                have.append(ipaddress.ip_network(t, strict=False))
+                res.append(ipaddress.ip_network(t, strict=False))
         except (ValueError, TypeError):
             continue
-    want = [ipaddress.ip_network(r, strict=False) for r in ranges]
-    return bool(have) and all(any(w.version == h.version and w.subnet_of(h) for h in have) for w in want)
+    return {n for v in (4, 6) for n in ipaddress.collapse_addresses([x for x in res if x.version == v])}
+
+
+def _through() -> str:
+    """The address the phone's traffic may leave from; set when the phone was let out through this computer."""
+    import ipaddress
+    try:
+        return str(ipaddress.IPv4Address(config.load().phone_through))
+    except ValueError:                                 # none
+        return ""
+
+
+def tunnel_ip() -> str:
+    return winadmin.tunnel_ip()
+
+
+def killswitch_there() -> bool:
+    return bool(winadmin.rules(winadmin.KS_RULE))
+
+
+def killswitch_current(ranges: list[str]) -> bool:
+    """The rules in Windows Firewall are the ones this version writes: every range, blocked for every program, from every
+    address but the one in Throne's tunnel, if the phone goes out through it."""
+    through = _through()
+    want, blocked = _nets(ranges), set()
+    here = _nets(winadmin.all_but(through)) if through else set()
+    seen_pass = False
+    for r in winadmin.rules(winadmin.KS_RULE):
+        if r.get("Action") != ["Block"] or r.get("Active") != ["TRUE"] or r.get("Dir") != ["Out"] or \
+                {"App", "Svc", "Protocol", "IF", "IFType", "LUAuth", "Profile"} & set(r):       # narrower than it should be
+            continue
+        local = _nets(r.get("LA4", []) + r.get("LA6", []))
+        if local and local != here:
+            continue
+        seen_pass |= bool(local)
+        blocked |= _nets(r.get("RA4", []) + r.get("RA6", []))
+    if seen_pass != bool(through and any(n.version == 4 for n in want)):
+        return False
+    return bool(want) and all(any(w.version == h.version and w.subnet_of(h) for h in blocked) for w in want)
 
 
 def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
-    """A Windows Firewall rule that blocks Anthropic's ranges. Windows keeps it across restarts."""
-    if _ks_covers(ranges) and system.killswitch_active(ranges) is not False:
+    """Windows Firewall rules that block Anthropic's ranges. Windows keeps them across restarts."""
+    if system.killswitch_current(ranges) and system.killswitch_active(ranges) is not False:
         return True
     if not interactive and not system.admin.ready():
         return False
-    _admin("Adding the firewall kill-switch", "ks_apply", list(ranges))
+    _admin("Adding the firewall kill-switch", "ks_apply", list(ranges), _through())
     if system.killswitch_active(ranges) is False:
         raise system.OpError("The kill-switch rule is in place, but Windows Firewall does not enforce it. "
                              "Turn Windows Firewall on (Windows Security → Firewall), then try again")
@@ -463,12 +501,15 @@ def killswitch_apply(ranges: list[str], interactive: bool = True) -> bool:
 
 
 def killswitch_remove() -> None:
-    if winadmin.rule_text(winadmin.KS_RULE):
+    if killswitch_there():
         _admin("Removing the firewall kill-switch", "ks_remove")
 
 
-def killswitch_current(ranges: list[str]) -> bool:
-    return True                                        # one rule in every version so far
+def _outside() -> str:
+    """An address of this computer that is not in a tunnel."""
+    own = [x.ip for x in system.links() if x.connected and x.ip]
+    not_it = {_through(), winadmin.tunnel_ip(), *vpn_ips()}
+    return next((i for i in own + list(_ipv4().values()) if i and i not in not_it and not i.startswith("127.")), "")
 
 
 def killswitch_active(ranges: list[str]) -> bool | None:
@@ -480,13 +521,17 @@ def killswitch_active(ranges: list[str]) -> bool | None:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(1.5)
     try:
+        if _through():                                 # from the tunnel's address it may pass: try from the network card's
+            if not (me := _outside()):
+                return None
+            s.bind((me, 0))
         s.connect((ip, 443))
         return False
     except OSError as e:
         code = getattr(e, "winerror", None) or e.errno
         if code in (10013, errno.EACCES):
             return True
-        if code in (10050, 10051, 10065, errno.ENETUNREACH, errno.EHOSTUNREACH):
+        if code in (10049, 10050, 10051, 10065, errno.ENETUNREACH, errno.EHOSTUNREACH):
             return None
         return False
     finally:

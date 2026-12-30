@@ -26,6 +26,7 @@ BEGIN = b"# BEGIN claude-lock (direct access to Claude blocked; only via Throne 
 END = b"# END claude-lock"
 KS_RULE = "Claude Lock kill-switch"
 PHONE_RULE = "Claude Lock phone access"
+RULES_KEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
 PHONE_FROM = "LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"    # home, VPNs, Tailscale
 
 
@@ -106,14 +107,84 @@ def rule_text(name: str) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
-def ks_apply(ranges: list[str]) -> str:
-    nets = [str(ipaddress.ip_network(r, strict=False)) for r in ranges]
+def rules(name: str) -> list[dict]:
+    """The firewall rules of that name as Windows stores them: the same words in every language. Needs no rights.
+    {"Action": ["Block"], "RA4": ["160.79.104.0/255.255.254.0"], "LA4": […], …}"""
+    import winreg
+    res = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, RULES_KEY) as k:
+            for i in range(winreg.QueryInfoKey(k)[1]):
+                try:
+                    text = str(winreg.EnumValue(k, i)[1])
+                except OSError:                        # one was removed meanwhile
+                    break
+                if f"|Name={name}|" not in text:
+                    continue
+                r: dict = {}
+                for part in text.split("|"):
+                    word, eq, v = part.partition("=")
+                    if eq:
+                        r.setdefault(word, []).append(v)
+                res.append(r)
+    except OSError:
+        pass
+    return res
+
+
+def all_but(ip: str) -> list[str]:
+    """Every IPv4 address except this one, as the ranges Windows Firewall takes."""
+    n = int(ipaddress.IPv4Address(ip))
+    if not 0 < n < 2 ** 32 - 1:
+        raise AdminError(f"not an address of this computer: {ip}")
+    a = ipaddress.IPv4Address
+    return [f"{a(0)}-{a(n - 1)}", f"{a(n + 1)}-{a(2 ** 32 - 1)}"]
+
+
+def tunnel_ip() -> str:
+    """This computer's address inside Throne's tunnel, or "" while TUN mode is off. Only the adapter Throne makes, never
+    a network card: what leaves from this address leaves through Throne."""
+    import socket
+
+    import psutil
+
+    from . import winapi
+    names = {a.alias for a in winapi.adapters() if a.up and not a.hardware and a.alias.lower().startswith("throne-tun")}
+    for name, addrs in psutil.net_if_addrs().items():
+        for x in addrs if name in names else ():
+            if x.family == socket.AF_INET and ipaddress.ip_address(x.address).is_private and not x.address.startswith("169.254."):
+                return x.address
+    return ""
+
+
+def may_pass(ip: str) -> bool:
+    """A private address, and no other adapter has it. (Throne may be closed right now: then nobody has it.)"""
+    import psutil
+    try:
+        if not ipaddress.IPv4Address(ip).is_private or ip.startswith("127."):
+            return False
+    except ValueError:
+        return False
+    return ip == tunnel_ip() or not any(x.address == ip for addrs in psutil.net_if_addrs().values() for x in addrs)
+
+
+def ks_apply(ranges: list[str], through: str = "") -> str:
+    """Block these ranges. With `through`, the address of Throne's tunnel, what leaves from that address may pass: a phone's
+    traffic that Tailscale passes on. When Throne closes, the address is gone and the same traffic is blocked."""
+    nets = [ipaddress.ip_network(r, strict=False) for r in ranges]
     if not nets:
         raise AdminError("no address ranges to block")
+    if through and not may_pass(through):
+        raise AdminError(f"{through} is not the address of Throne's tunnel")
+    v4, v6 = [str(n) for n in nets if n.version == 4], [str(n) for n in nets if n.version == 6]
+    # a rule with IPv4 addresses on one side never matches IPv6: those get a rule of their own
+    jobs = [(v4, all_but(through)), (v6, [])] if through else [(v4 + v6, [])]
     _netsh("advfirewall", "firewall", "delete", "rule", f"name={KS_RULE}")
-    _netsh_ok("advfirewall", "firewall", "add", "rule", f"name={KS_RULE}", "dir=out", "action=block", "enable=yes",
-              "profile=any", f"remoteip={','.join(nets)}",
-              "description=Blocks direct connections to Anthropic. Added by Claude Lock; turn it off there.")
+    for to, here in jobs:
+        if to:
+            _netsh_ok("advfirewall", "firewall", "add", "rule", f"name={KS_RULE}", "dir=out", "action=block", "enable=yes",
+                      "profile=any", f"remoteip={','.join(to)}", *([f"localip={','.join(here)}"] if here else []),
+                      "description=Blocks direct connections to Anthropic. Added by Claude Lock; turn it off there.")
     return ""
 
 

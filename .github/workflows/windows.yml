@@ -51,6 +51,18 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_changes.py'
+      - name: The kill-switch in the real firewall, with a real tunnel
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          CLAUDE_LOCK_REAL_FIREWALL: "1"
+        run: |
+          $zip = "$env:RUNNER_TEMP\box.zip"
+          Invoke-WebRequest "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-windows-amd64.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "9ac21f14aa2b5e7c9f93109959403fcdbce16932af774e134c34f0ee0da89a47") { throw "not the file we know" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\box"
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\box" -Recurse -Filter sing-box.exe).FullName
+          & "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_winfirewall.py $exe
       - name: Install over it, run it, uninstall
         shell: pwsh
         run: |

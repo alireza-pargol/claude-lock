@@ -81,6 +81,9 @@ class Config:
     kill_switch: bool = True
     block_ranges: list = field(default_factory=lambda: list(RULES["block_ranges"]))
 
+    # Windows: the address in Throne's tunnel that a phone's traffic may leave from ("" = none); set by the Tailscale button
+    phone_through: str = ""
+
     # phone app: HTTPS API on this computer (pair with a QR code)
     api_enabled: bool = False
     api_port: int = 8743

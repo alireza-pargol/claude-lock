@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import system
+from . import config, system
 from .system import OpError
 
 TITLE = "Tailscale"
@@ -23,7 +23,6 @@ DOWNLOAD = "https://tailscale.com/download"
 INSTALLER = "https://tailscale.com/install.sh"
 SYSCTL = "/etc/sysctl.d/99-claude-lock-exit-node.conf"
 FORWARD = Path("/proc/sys/net/ipv4/ip_forward")
-EXIT = not system.WINDOWS                  # why not on Windows: ROADMAP.md
 SIGN_IN = 300                              # seconds to sign in in the browser
 
 
@@ -53,14 +52,15 @@ def _json(*args: str) -> dict:
 
 
 def tun_on() -> bool | None:
-    """Throne takes the traffic this computer passes on only in TUN mode. None: cannot be told here."""
+    """Throne takes the traffic this computer passes on only in TUN mode."""
     if system.WINDOWS:
-        return None
+        return bool(system.tunnel_ip())
     return any(p.parent.name != "tailscale0" and system.iface_up(p.parent.name)
                for p in Path("/sys/class/net").glob("*/tun_flags"))
 
 
 def forwarding() -> bool:
+    """Linux has to be told to pass traffic on. On Windows Tailscale does it by itself, as a program of its own."""
     try:
         return system.WINDOWS or FORWARD.read_text().strip() == "1"
     except OSError:
@@ -68,8 +68,8 @@ def forwarding() -> bool:
 
 
 def read(installed: bool, st: dict, prefs: dict, netmap: dict, forward: bool, tun: bool | None, guard: bool | None,
-         can_exit: bool = EXIT) -> dict:
-    """What the UIs show, from what Tailscale says about itself."""
+         fix: bool = False) -> dict:
+    """What the UIs show, from what Tailscale says about itself. fix: the button can put the kill-switch right."""
     me = st.get("Self") if isinstance(st.get("Self"), dict) else {}
     backend = st.get("BackendState") or ""
     state = ("missing" if not installed else "stopped" if not backend or backend == "NoState" else
@@ -93,26 +93,27 @@ def read(installed: bool, st: dict, prefs: dict, netmap: dict, forward: bool, tu
          "Allow this computer in Tailscale's console" if state == "approval" else
          "The button opens Tailscale's page: sign in and press Connect",
          f"{CONSOLE}/machines" if state == "approval" else st.get("AuthURL") or "")
-    if can_exit:
-        step("offer", "This computer offers its route", on and offered and forward, "The button does this")
-        step("allow", "Allowed in Tailscale's console", on and offered and me.get("ExitNodeOption"),
-             "Machine settings → Edit exit node → Allow exit node routing → Save", f"{CONSOLE}/machines/{ip}" if ip else f"{CONSOLE}/machines")
-        if on and own_dns is not None or not on:
-            step("dns", "The phone keeps a DNS server of its own", on and own_dns,
-                 "Add nameserver → Cloudflare, then ⋯ → Edit → Use with exit node → Save. Otherwise Claude's names "
-                 "stay blocked on the phone", f"{CONSOLE}/dns")
-        step("tun", "Throne runs in TUN mode", tun, "Switch TUN mode on in Throne: otherwise the phone goes around it")
-        if guard is not None:
-            step("guard", "The kill-switch covers the phone", guard, "Turn the kernel kill-switch on, or off and on")
+    step("offer", "This computer offers its route", on and offered and forward, "The button does this")
+    step("allow", "Allowed in Tailscale's console", on and offered and me.get("ExitNodeOption"),
+         "Machine settings → Edit exit node → Allow exit node routing → Save", f"{CONSOLE}/machines/{ip}" if ip else f"{CONSOLE}/machines")
+    if on and own_dns is not None or not on:
+        step("dns", "The phone keeps a DNS server of its own", on and own_dns,
+             "Add nameserver → Cloudflare, then ⋯ → Edit → Use with exit node → Save. Otherwise Claude's names "
+             "stay blocked on the phone", f"{CONSOLE}/dns")
+    step("tun", "Throne runs in TUN mode", tun, "Switch TUN mode on in Throne: otherwise the phone goes around it")
+    if guard is not None:
+        step("guard", "The kill-switch covers the phone", guard,
+             "The button lets the phone through Throne's tunnel, and only there" if fix else
+             f"Lock Claude to a profile, or turn the {system.KS_LABEL.lower()} off and on")
     step("phone", "A phone is in your Tailscale network" + (f" · {phones[0]['name']}" if phones else ""), phones,
          "Install Tailscale on the phone and sign in with the same account", "")
     todo = next((s for s in steps if not s["done"]), None)
-    alone = {"install", "login", "offer"}                        # what the button can do
-    return {"title": TITLE, "installed": installed, "state": state, "ip": ip, "exit": can_exit, "offered": on and offered,
+    alone = {"install", "login", "offer", *(["guard"] if fix else [])}       # what the button can do
+    name = str(me.get("DNSName") or "").split(".")[0]            # what the phone's Tailscale calls it
+    return {"title": TITLE, "installed": installed, "state": state, "ip": ip, "name": name, "exit": True, "offered": on and offered,
             "ready": todo is None, "steps": steps, "phones": phones, "next": todo["key"] if todo else "",
             "button": "Set up" if todo and todo["key"] in alone else "",
-            "summary": ("Ready: choose this computer under Exit node on the phone" if can_exit else
-                        "Ready: the phone reaches this computer from anywhere") if todo is None else
+            "summary": "Ready: choose this computer under Exit node on the phone" if todo is None else
             HELP if state in ("missing", "stopped", "login") else f"Next: {todo['title'][0].lower()}{todo['title'][1:]}"}
 
 
@@ -122,8 +123,34 @@ def status(cfg) -> dict:
     on = st.get("BackendState") == "Running"
     prefs = _json("debug", "prefs") if on else {}
     netmap = _json("debug", "netmap") if on else {}
-    guard = None if not EXIT or not cfg.kill_switch else system.killswitch_current(cfg.block_ranges)
-    return read(installed, st, prefs, netmap, forwarding(), tun_on(), guard)
+    tun, guard, fix = tun_on(), None, False
+    if cfg.kill_switch:
+        guard = system.killswitch_current(cfg.block_ranges)
+        if system.WINDOWS:                 # its rule stops every program, so Tailscale too: it has to know the tunnel
+            ip, there = system.tunnel_ip(), system.killswitch_there()
+            guard = guard and there and bool(cfg.phone_through) and ip in ("", cfg.phone_through)
+            fix = there and bool(ip)
+    return read(installed, st, prefs, netmap, forwarding(), tun, guard, fix)
+
+
+def _let_through(cfg, on: bool, progress=lambda _m: None) -> None:
+    """Windows: what the phone sends may leave through Throne's tunnel, and still nowhere else. Linux: its rules know that."""
+    if not system.WINDOWS:
+        return
+    ip = system.tunnel_ip() if on else ""
+    if on and not ip:                      # TUN mode is off: that step comes first
+        return
+    old, cfg.phone_through = cfg.phone_through, ip
+    config.save(cfg)
+    if not system.killswitch_there() or system.killswitch_current(cfg.block_ranges):
+        return
+    progress("Windows Firewall: only Throne's tunnel for the phone (Windows asks for permission)…")
+    try:
+        system.killswitch_apply(cfg.block_ranges)
+    except BaseException:                  # No in the prompt, cancelled: the rule is still the old one
+        cfg.phone_through = old
+        config.save(cfg)
+        raise
 
 
 # ---------- the button ----------
@@ -233,15 +260,15 @@ def turn_on(cfg, progress, show) -> str:
         _own()
         progress("Signing in to Tailscale…")
         sign_in(progress, show)
-    if EXIT:
-        progress("Offering this computer's route to your phone…")
-        if not forwarding():
-            system.sudo_ok(["sh", "-c", f"echo 'net.ipv4.ip_forward = 1' > {SYSCTL} && sysctl -q -p {SYSCTL}"], "Allowing traffic to pass through")
-        try:
-            offer(True)
-        except OpError:                    # signed in long ago, by root
-            _own()
-            offer(True)
+    progress("Offering this computer's route to your phone…")
+    if not forwarding():
+        system.sudo_ok(["sh", "-c", f"echo 'net.ipv4.ip_forward = 1' > {SYSCTL} && sysctl -q -p {SYSCTL}"], "Allowing traffic to pass through")
+    try:
+        offer(True)
+    except OpError:                        # signed in long ago, by root
+        _own()
+        offer(True)
+    _let_through(cfg, True, progress)
     for _ in range(10):                    # the console's answer takes a moment
         d = status(cfg)
         if d["ready"] or d["next"] not in ("offer", "allow", "dns"):
@@ -253,9 +280,10 @@ def turn_on(cfg, progress, show) -> str:
     return d["summary"] if not left else f"Tailscale is connected. Next: {left['title'][0].lower()}{left['title'][1:]}"
 
 
-def turn_off() -> str:
+def turn_off(cfg) -> str:
     """The phone no longer goes out through here. Signed in it stays: the phone still reaches the computer."""
     offer(False)
+    _let_through(cfg, False)
     if not system.WINDOWS and os.path.exists(SYSCTL):
         system.sudo_ok(["rm", "-f", SYSCTL], "Removing the forwarding setting")
     return "The phone no longer goes out through this computer. It can still reach it"
