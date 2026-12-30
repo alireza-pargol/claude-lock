@@ -310,6 +310,12 @@ def main(argv=None) -> None:
     tk.add_argument("--plan", action="store_true", help="Claude plans first and asks for your OK")
     tk.add_argument("--first", action="store_true", help="before the others in line")
     tk.add_argument("--json", action="store_true")
+    pm = sub.add_parser("prompt", help="your ready-made prompts for tasks and messages, the same on every phone")
+    pm.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "first"],
+                    help="add NAME TEXT · remove NAME · first NAME: to the top of the list")
+    pm.add_argument("name", nargs="?")
+    pm.add_argument("text", nargs="*", help="add: what Claude is told (- reads it from a pipe)")
+    pm.add_argument("--json", action="store_true")
     sub.add_parser("serve", help=argparse.SUPPRESS)
     op = sub.add_parser("op", help=argparse.SUPPRESS)          # a background action started by a UI
     op.add_argument("oid")
@@ -614,6 +620,26 @@ def main(argv=None) -> None:
         for x in found:
             p(f"  {'✓' if x['trusted'] else '·'} {x['path']}" + (f"  ({x['branch']})" if x["branch"] else ""), markup=False)
         p("\n [dim]· needs Claude to be started there once, so that you can trust the folder[/]\n" if any(not x["trusted"] for x in found) else "")
+    elif a.cmd == "prompt":
+        from . import prompts
+        if a.action != "list":
+            if not a.name or (a.action == "add" and not a.text):
+                fail('claude-lock prompt add NAME "what Claude is told"' if a.action == "add" else f"claude-lock prompt {a.action} NAME")
+            hit = next((x["id"] for x in prompts.all_() if a.name.casefold() in (x["name"].casefold(), x["id"])), "")
+            if a.action == "add":
+                words = sys.stdin.read() if a.text == ["-"] else " ".join(a.text)
+                run_action(lambda progress: prompts.save(a.name, words)["message"])
+            elif not hit:
+                fail(f"No prompt “{a.name}”")
+            else:
+                run_action(lambda progress: (prompts.remove if a.action == "remove" else prompts.first)(hit))
+        l = prompts.all_()
+        if a.json:
+            return print(json.dumps(l, indent=2, ensure_ascii=False))
+        p(f"\n Prompts  [dim]{len(l)} of your own[/]")
+        for x in l:
+            p(f"  {x['name']}: {' '.join(x['text'].split())[:100]}", markup=False)
+        p()
     elif a.cmd == "task":
         from . import remote, tasks
         what = {"stop": tasks.cancel, "next": tasks.first, "remove": tasks.clear, "again": lambda i: tasks.again(i, c.cfg)["message"]}

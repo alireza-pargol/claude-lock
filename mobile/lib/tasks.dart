@@ -6,9 +6,12 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'asks.dart';
+import 'changes.dart';
+import 'dictate.dart';
 import 'guard.dart';
 import 'markdown.dart';
 import 'model.dart';
+import 'prompts.dart';
 import 'session.dart';
 import 'widgets.dart';
 
@@ -176,6 +179,9 @@ class _TaskScreenState extends State<TaskScreen> {
                   icon: const Icon(Icons.forum_rounded),
                   label: Text(now == 'asks' ? 'Answer' : over ? 'Read it, or write more' : 'Look in'),
                 ),
+              if (session.isNotEmpty && m.showsChanges)
+                OutlinedButton.icon(
+                    onPressed: () => ChangesScreen.open(context, m, {'task': widget.id}), icon: const Icon(Icons.difference_outlined), label: const Text('See the changes')),
               Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
                 if (now == 'waiting') TextButton.icon(onPressed: idle ? () => _do('task-first', 'Moving') : null, icon: const Icon(Icons.vertical_align_top_rounded), label: const Text('Do it next')),
                 if (!over)
@@ -323,15 +329,6 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
 String shortPath(Object? p) => '${p ?? ''}'.replaceFirst(RegExp(r'^(/home/[^/]+|/Users/[^/]+|[A-Za-z]:\\Users\\[^\\]+)'), '~');
 
-/// To start from; the text can be changed before it is given.
-const templates = {
-  'Fix the tests': 'Run the tests. Find out why the failing ones fail, fix the cause, not the test, and run them again until all pass.',
-  'Find bugs': 'Look for real bugs in the parts of this project that changed last. Fix those you are sure of, with a test for each, and list the rest.',
-  'Review changes': 'Review the changes that are not committed yet: mistakes, missing cases, leftovers. Change nothing; tell me what you found, most important first.',
-  'Update packages': 'Update the dependencies to their newest compatible versions, run the tests, and tell me what changed and what I should look at.',
-  'Explain': 'Explain this project to me: what it does, how it is built, how to run it, and what is unfinished. Change nothing.',
-};
-
 /// One project: how it stands, what runs there, and a new task for it.
 class ProjectScreen extends StatefulWidget {
   const ProjectScreen(this.m, this.project, {super.key});
@@ -351,11 +348,29 @@ class _ProjectScreenState extends State<ProjectScreen> {
 
   static String _number() => List.generate(16, (_) => Random.secure().nextInt(16).toRadixString(16)).join();
   String get path => '${widget.project['path']}';
+  List<Map> get _mine => widget.m.showsChanges ? widget.m.myPrompts ?? const [] : const [];
 
   @override
   void initState() {
     super.initState();
     _load();
+    if (widget.m.showsChanges) _prompts();
+  }
+
+  Future<void> _prompts() async {
+    try {
+      await widget.m.loadPrompts();
+      if (mounted) setState(() {});
+    } on ApiError catch (_) {
+      // the ones to start from are always there
+    }
+  }
+
+  Future<void> _more() async {
+    final t = await PromptsScreen.open(context, widget.m, draft: text.text.trim());
+    if (!mounted) return;
+    setState(() {});
+    if (t != null) await _template(t);
   }
 
   @override
@@ -393,7 +408,7 @@ class _ProjectScreenState extends State<ProjectScreen> {
   }
 
   Future<void> _template(String t) async {
-    if (text.text.trim().isEmpty || templates.containsValue(text.text) || await confirm(context, 'Replace what you wrote?', yes: 'Replace')) {
+    if (text.text.trim().isEmpty || templates.containsValue(text.text) || _mine.any((p) => p['text'] == text.text) || await confirm(context, 'Replace what you wrote?', yes: 'Replace')) {
       if (mounted) setState(() => text.text = t);
     }
   }
@@ -417,9 +432,12 @@ class _ProjectScreenState extends State<ProjectScreen> {
                   minLines: 3,
                   maxLines: 10,
                   textDirection: text.text.isEmpty ? null : directionOf(text.text),
-                  decoration: const InputDecoration(hintText: 'What should Claude do?', border: OutlineInputBorder())),
+                  decoration: InputDecoration(
+                      hintText: 'What should Claude do?', border: const OutlineInputBorder(), suffixIcon: DictateButton(text, enabled: !busy, onChanged: () => setState(() {})))),
               const SizedBox(height: 10),
               Wrap(spacing: 8, runSpacing: 4, children: [
+                for (final p in _mine) ActionChip(avatar: const Icon(Icons.bookmark_rounded), label: Text('${p['name']}'), onPressed: busy ? null : () => _template('${p['text']}')),
+                if (widget.m.showsChanges) ActionChip(avatar: const Icon(Icons.edit_note_rounded), label: const Text('Your own…'), onPressed: busy ? null : _more),
                 for (final t in templates.entries) ActionChip(label: Text(t.key), onPressed: busy ? null : () => _template(t.value)),
               ]),
             ]),
@@ -450,7 +468,14 @@ class _ProjectScreenState extends State<ProjectScreen> {
                 subtitle: Text([
                   changed == 0 ? 'Everything is committed' : '$changed changed file${changed == 1 ? '' : 's'} not committed',
                   if (copies) '${w['commit']} (${ago(w['commit_at'] as num?)})',
-                ].join('\n'))),
+                ].join('\n')),
+                trailing: widget.m.showsChanges ? const Icon(Icons.chevron_right_rounded) : null,
+                onTap: widget.m.showsChanges
+                    ? () async {
+                        await ChangesScreen.open(context, widget.m, {'folder': path});
+                        if (mounted) _load();
+                      }
+                    : null),
           ]),
         if (live.isNotEmpty)
           Section(title: 'Open here', subtitle: 'Write to one of these to go on with what it was doing', children: [

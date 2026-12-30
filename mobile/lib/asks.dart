@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'dictate.dart';
 import 'guard.dart';
 import 'markdown.dart';
 import 'model.dart';
@@ -157,7 +158,10 @@ class _AskCardState extends State<AskCard> {
         enabled: ready,
         minLines: 1,
         maxLines: 4,
-        decoration: InputDecoration(isDense: true, hintText: many ? 'Something else as well' : 'Something else'),
+        decoration: InputDecoration(
+            isDense: true,
+            hintText: many ? 'Something else as well' : 'Something else',
+            suffixIcon: DictateButton(text, enabled: ready, onChanged: () => setState(() => many || text.text.trim().isEmpty ? null : mine.clear()))),
         onChanged: (v) => setState(() {
           if (!many && v.trim().isNotEmpty) mine.clear();
         }),
@@ -239,7 +243,7 @@ class _WhyState extends State<_Why> {
   @override
   Widget build(BuildContext context) => AlertDialog(
         title: Text(widget.title),
-        content: TextField(controller: c, autofocus: true, minLines: 1, maxLines: 6, onChanged: (_) => setState(() {})),
+        content: TextField(controller: c, autofocus: true, minLines: 1, maxLines: 6, onChanged: (_) => setState(() {}), decoration: InputDecoration(suffixIcon: DictateButton(c, onChanged: () => setState(() {})))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           FilledButton(onPressed: c.text.trim().isEmpty ? null : () => Navigator.pop(context, c.text.trim()), child: Text(widget.yes)),

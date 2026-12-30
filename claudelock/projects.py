@@ -120,9 +120,10 @@ def need(path: str, cfg: Config) -> dict:
     return p
 
 
-def git(path: str, *args: str, timeout: float = 15):
+def git(path: str, *args: str, timeout: float = 15, input: str | None = None, env: dict | None = None):
     # fsmonitor: a repository's own settings could name a program there; asking about it must start nothing
-    return system.run(["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", path, *args], timeout)
+    return system.run(["git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", path, *args], timeout, input,
+                      {**os.environ, **env} if env else None)
 
 
 def work(path: str) -> dict:

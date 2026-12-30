@@ -198,6 +198,15 @@ def _outcome(t: dict) -> dict:
     return {"commits": int(n) if n.isdigit() else 0, "loose": len(st.stdout.splitlines())}
 
 
+def recount(copy: str) -> None:
+    """Something was committed or put back in this folder: a finished task that worked there says the new numbers."""
+    if any(t.get("copy") and Path(t["copy"]) == Path(copy) for t in _read()["tasks"]):
+        with _edit() as d:
+            for t in d["tasks"]:
+                if t["state"] in OVER and t.get("copy") and Path(t["copy"]) == Path(copy):
+                    t.update(_outcome(t))
+
+
 # ---------- following ----------
 def _end(path: Path | None) -> tuple[str, str]:
     """How a conversation stands: ("done" | "stopped" | "error" | "", the last words)."""

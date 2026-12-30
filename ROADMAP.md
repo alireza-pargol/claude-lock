@@ -39,8 +39,10 @@ Find a project on the computer, hand it a task, see the result.
 
 ## 3. See and approve the changes (1.9.0)
 
+Built. Tried on a real Linux computer and Android phone; on Windows by the automated tests only.
+
 - The changes of a session or task as a diff per file, on the phone; commit, or put a file back.
-- Ready-made prompts of your own, for tasks and messages; dictation with the phone's own speech recognition.
+- Ready-made prompts of your own, for tasks and messages; dictation with the phone's own speech recognition (Android).
 
 ## 4. The phone on its own feet
 

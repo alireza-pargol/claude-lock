@@ -6,6 +6,9 @@
     <!-- scan the pairing QR code -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <!-- dictate a message or a task; only while the microphone button is on -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <!-- "Watch in the background": tell about drops and approvals while the app is closed -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -91,6 +94,10 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- dictation: is there a speech recognition? -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
         <!-- "Open my VPN app" on the This phone tab -->
         <intent>

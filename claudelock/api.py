@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, config, files, projects, remote, system, tasks, usage
+from . import __version__, changes, config, files, projects, prompts, remote, system, tasks, usage
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -31,6 +31,7 @@ CERT = API_DIR / "cert.pem"
 KEY = API_DIR / "key.pem"
 DEVICES = API_DIR / "devices.json"
 SERVICE = "claude-lock-api.service"
+BODY = 262_144                                         # bytes of a request: a commit names up to 300 files
 
 
 # ---------- certificate ----------
@@ -204,6 +205,10 @@ def make_handler(ctl, fails: _Fails):
             raise KeyError(f"{key} (text)")
         return a.get(key, "")
 
+    def place(a: dict) -> dict:
+        """Where changes are looked at: a task, a session or a project, by its name on the phone."""
+        return {k: a[k] for k in ("task", "session", "folder") if isinstance(a.get(k), str)}
+
     def one_or_all(a: dict, key: str, one, every):
         """An action on one session needs its id; "all" must be asked for in so many words.
         (An empty body once meant "all": one Kill from the phone closed every session.)"""
@@ -241,6 +246,12 @@ def make_handler(ctl, fails: _Fails):
         "task-clear": session(lambda a: tasks.clear(text(a, "id"))),
         "tasks-pause": session(lambda a: tasks.pause(flag(a, "on"))),
         "tasks-stop": session(lambda a: tasks.stop_all()),
+        "change-commit": session(lambda a: changes.commit(place(a), text(a, "message"), a.get("files"), ctl.cfg)),
+        "change-back": session(lambda a: changes.back(place(a), text(a, "path"), text(a, "mark"), ctl.cfg)),
+        "change-undo": session(lambda a: changes.undo(text(a, "id"))),
+        "prompt-save": session(lambda a: prompts.save(text(a, "name"), text(a, "text"), text(a, "id", False))),
+        "prompt-remove": session(lambda a: prompts.remove(text(a, "id"))),
+        "prompt-first": session(lambda a: prompts.first(text(a, "id"))),
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "backups-auto": lambda a: ctl.backups_auto(),
@@ -290,7 +301,7 @@ def make_handler(ctl, fails: _Fails):
             """The request body, with Content-Length or chunked (Dart's HttpClient sends chunked)."""
             if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 out = b""
-                while len(out) < 65536:
+                while len(out) < BODY:
                     size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
                     if size == 0:
                         self.rfile.readline()
@@ -299,7 +310,7 @@ def make_handler(ctl, fails: _Fails):
                     self.rfile.readline()
                 return out
             n = int(self.headers.get("Content-Length", 0) or 0)
-            return self.rfile.read(min(n, 65536)) if n else b""
+            return self.rfile.read(min(n, BODY)) if n else b""
 
         def _auth(self) -> dict | None:
             ip = self.client_address[0]
@@ -344,6 +355,7 @@ def make_handler(ctl, fails: _Fails):
                         **snapshot_json(ctl.snapshot()), "addresses": addresses(), "device": dev["id"],
                         "version": __version__, "platform": "windows" if system.WINDOWS else "linux",
                         "tasks": tasks.brief(ctl.cfg) if ctl.cfg.remote_sessions else None,
+                        "changes": bool(ctl.cfg.remote_sessions),     # this version shows them, and keeps prompts
                         "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
                 if u.path == "/v1/devices":
                     return self._send(200, ctl.phone_status()["devices"])
@@ -399,6 +411,14 @@ def make_handler(ctl, fails: _Fails):
                     if u.path == "/v1/project":
                         return self._send(200, projects.detail(q.get("path", [""])[0], ctl.cfg))
                     return self._send(200, tasks.view(ctl.cfg))
+                if u.path in ("/v1/changes", "/v1/change", "/v1/prompts"):
+                    remote.need(ctl.cfg)
+                    if u.path == "/v1/prompts":
+                        return self._send(200, {"prompts": prompts.all_()})
+                    a = {k: v[0] for k, v in q.items()}
+                    if u.path == "/v1/change":
+                        return self._send(200, changes.one(place(a), text(a, "path"), text(a, "commit", False), ctl.cfg))
+                    return self._send(200, changes.commit_view(place(a), a["commit"], ctl.cfg) if "commit" in a else changes.view(place(a), ctl.cfg))
                 if u.path == "/v1/rules":
                     return self._send(200, RULES)
                 if u.path == "/v1/settings":

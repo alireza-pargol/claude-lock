@@ -7,6 +7,7 @@ import android.app.StatusBarManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -24,6 +25,7 @@ import kotlin.concurrent.thread
 class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        dictation = Dictation(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "claudelock/system").setMethodCallHandler { call, result ->
             when (call.method) {
                 // Android's own kill-switch lives here: Always-on VPN + Block connections without VPN
@@ -115,9 +117,16 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private var asking: MethodChannel.Result? = null
+    private var dictation: Dictation? = null
+
+    override fun onDestroy() {
+        dictation?.close()
+        super.onDestroy()
+    }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == Dictation.CODE) dictation?.permission(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         if (code != 71) return
         if (mayNotify()) watch(true) // refused: nothing could be told, so nothing is watched
         asking?.success(background())

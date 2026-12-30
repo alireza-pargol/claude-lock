@@ -360,6 +360,27 @@ text), and put the phone away. It needs session control, as above.
 
 The phone API works the line off, so *Phone access* has to stay on. At the computer: `claude-lock task`.
 
+### See and approve the changes
+
+The button at the top of a session, *See the changes* in a task, or a tap on *The project* before you give a task:
+
+- **What is not committed**, file by file, with the lines that were removed and added. In a session, the files it edited
+  itself are chosen already (what its commands changed is listed, but not marked).
+- **Commit** the files you choose, with your message and in your name. Exactly what you saw is committed: a file that was
+  changed since is refused, and has to be looked at again. What you staged by hand stays staged, the project's hooks
+  run, and nothing is pushed.
+- **Put back** one file as in the last commit; a new file is deleted. What it was is kept on the computer for 30 days
+  (`~/.local/state/claude-lock/put-back`), and *Undo* brings it back, unless the file was changed again since.
+- In the middle of a merge or rebase you can only look. The latest commits can be read as well.
+
+### Ready-made prompts and dictation
+
+- **Your own prompts**: the bookmark next to the message, or *Your own…* below a new task. What you wrote becomes a prompt
+  with *New*. They are kept on the computer, the same on every phone; there: `claude-lock prompt`.
+- **Dictation** (Android): the microphone in a text field. Tap to start and to stop, hold it to change the language. It uses
+  the speech recognition of your phone, which usually sends what you say to its maker (Google), not to Claude Lock. The words are
+  only written; you send them. On an iPhone, use the microphone of the keyboard.
+
 ### While the app is closed (Android)
 
 *More → While the app is closed*:
@@ -449,6 +470,7 @@ claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
 claude-lock tailscale [on|off]      reach this computer from anywhere, and let the phone use its route
 claude-lock projects [add|remove FOLDER]   what the phone can give tasks to
 claude-lock task [new FOLDER TEXT|stop ID|next ID|again ID|remove ID|pause|go|stop-all]   (new: --own --plan --first)
+claude-lock prompt [add NAME TEXT|remove NAME|first NAME]   your ready-made prompts
 claude-lock phone control on | off   let paired phones read, answer, write to and start Claude sessions
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
 claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
@@ -591,6 +613,9 @@ claudelock/tokens.py     the token saver: installs the mod, its status, mode and
 claudelock/learn.py      learning: installs the mod, its status, mode, forget and reset
 claudelock/modkit.py     what both share: finding `claude`, installing and removing a mod
 claudelock/mods/         the mods themselves (TypeScript, loaded by Claude Code): tokenban, tailor
+claudelock/projects.py, tasks.py    projects on this computer, and the line of tasks for them
+claudelock/changes.py    what is changed in a project: show, commit, put back, undo
+claudelock/prompts.py    ready-made prompts of your own
 mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
 mobile/lib/session.dart  one session, live; asks.dart: questions and approvals; guard.dart: fingerprint or PIN
 mobile/lib/              its screens: overview, sessions, control, phone (the guide), pair, main (tabs, More)
@@ -607,6 +632,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
 ~/.local/share/claude-lock/venv/bin/python tests/test_tasks.py     # projects and tasks: real git, a pretend Claude
+~/.local/share/claude-lock/venv/bin/python tests/test_changes.py   # changes and prompts: real git
 ~/.local/share/claude-lock/venv/bin/python tests/test_tailnet.py   # the Tailscale button, with a pretend Tailscale
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux

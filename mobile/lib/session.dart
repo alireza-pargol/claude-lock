@@ -6,9 +6,12 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'asks.dart';
+import 'changes.dart';
+import 'dictate.dart';
 import 'guard.dart';
 import 'markdown.dart';
 import 'model.dart';
+import 'prompts.dart';
 import 'widgets.dart';
 
 /// The conversation, kept up to date by one request that waits at the computer until something happens.
@@ -239,6 +242,14 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
     if (scroll.hasClients) scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
   }
 
+  /// One of the ready-made prompts, where the cursor is. It is only written: you send it.
+  Future<void> _prompt() async {
+    final t = await PromptsScreen.open(context, widget.m, draft: text.text.trim());
+    if (t == null || !mounted) return;
+    final v = text.value, sel = v.selection, at = sel.isValid ? sel.start : v.text.length, end = sel.isValid ? sel.end : at;
+    text.value = TextEditingValue(text: v.text.replaceRange(at, end, t), selection: TextSelection.collapsed(offset: at + t.length));
+  }
+
   Future<void> _move() async {
     if (await confirm(context, 'Continue here?',
         body: 'The session closes in ${s.state['where'] ?? 'its window'} and carries on ${widget.m.windows ? 'in a new window' : 'in tmux'} on the computer, where the phone can reach it. '
@@ -266,6 +277,8 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
                 Text(doing ?? s.status, style: t.textTheme.bodySmall!.copyWith(color: t.hintColor)),
               ]),
               actions: [
+                if (widget.m.showsChanges && s.loaded)
+                  IconButton(tooltip: 'Changes', icon: const Icon(Icons.difference_outlined), onPressed: () => ChangesScreen.open(context, widget.m, {'session': s.id})),
                 if (s.working)
                   IconButton(tooltip: 'Stop', icon: const Icon(Icons.stop_circle_outlined), onPressed: doing != null ? null : () => _do('session-stop', 'Stopping')),
                 if (s.running)
@@ -418,6 +431,10 @@ class _SessionScreenState extends State<SessionScreen> with WidgetsBindingObserv
                   filled: true,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  prefixIcon: widget.m.showsChanges
+                      ? IconButton(tooltip: 'Ready-made prompts', icon: const Icon(Icons.bookmark_border_rounded), onPressed: s.reach == 'no' ? null : _prompt)
+                      : null,
+                  suffixIcon: DictateButton(text, enabled: s.reach != 'no'),
                 ),
               ),
             ),
@@ -648,7 +665,7 @@ class _StartScreenState extends State<StartScreen> {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          TextField(controller: text, minLines: 2, maxLines: 8, decoration: const InputDecoration(hintText: 'What should Claude do?', border: OutlineInputBorder())),
+                          TextField(controller: text, minLines: 2, maxLines: 8, decoration: InputDecoration(hintText: 'What should Claude do?', border: const OutlineInputBorder(), suffixIcon: DictateButton(text, enabled: !busy))),
                           const SizedBox(height: 10),
                           FilledButton.icon(
                               onPressed: busy ? null : () => _go('session-new', {'folder': folder, 'text': text.text.trim()}, '${f.firstWhere((x) => x['path'] == folder)['name']}'),

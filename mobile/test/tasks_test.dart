@@ -2,6 +2,7 @@
 import 'package:claude_lock/api.dart';
 import 'package:claude_lock/guard.dart';
 import 'package:claude_lock/model.dart';
+import 'package:claude_lock/prompts.dart';
 import 'package:claude_lock/sessions.dart';
 import 'package:claude_lock/tasks.dart';
 import 'package:flutter/material.dart';

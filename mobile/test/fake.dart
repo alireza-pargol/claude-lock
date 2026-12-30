@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:claude_lock/api.dart';
 import 'package:claude_lock/background.dart';
+import 'package:claude_lock/dictate.dart';
 import 'package:claude_lock/guard.dart';
 import 'package:claude_lock/phone_checks.dart';
 
@@ -157,6 +158,57 @@ class FakeSession {
   }
 }
 
+/// What git says about the shop. Marks change like the files do.
+Map<String, dynamic> changed({List<Map>? files, Map<String, Object?> more = const {}}) => _json({
+      'git': true, 'folder': '/home/me/projects/shop', 'name': 'shop', 'branch': 'main', 'hidden': 0, 'working': false, 'title': '', 'own': false,
+      'files': files ??
+          [
+            changedFile('src/cart/total.py', mine: true, add: 12, del: 4),
+            changedFile('README.md', add: 1),
+            changedFile('src/new.py', kind: 'new', add: 30),
+            changedFile('old/unused.py', kind: 'deleted', del: 80),
+            changedFile('logo.png', binary: true),
+            changedFile('libs/inner/', kind: 'new', fixed: 'A git project of its own'),
+          ],
+      'commits': [
+        {'id': 'a' * 40, 'at': _now - 3600, 'subject': 'Round once', 'new': true},
+        {'id': 'b' * 40, 'at': _now - 90000, 'subject': 'سبد خرید', 'new': false},
+      ],
+      'kept': <Map>[], 'why': {'commit': '', 'back': ''}, ...more,
+    });
+
+Map changedFile(String path, {String kind = 'changed', bool mine = false, int add = 0, int del = 0, bool binary = false, String fixed = '', String mark = 'm1'}) =>
+    {'path': path, 'kind': kind, 'fixed': fixed, 'binary': binary, 'add': add, 'del': del, 'mark': fixed.isEmpty ? mark : '', 'mine': mine};
+
+/// The recognizer of the phone, spoken to by the test.
+class FakeDictation extends Dictation {
+  FakeDictation({this.there = true, this.saved = 'en-US'});
+  final bool there;
+  String? saved;
+  String? started; // the language it listens for
+  int stopped = 0, cancelled = 0;
+  late void Function(String, bool) hear;
+  late void Function(String) end;
+  @override
+  Future<bool> available() async => there;
+  @override
+  Future<String?> start(String language, {required void Function(String text, bool done) onText, required void Function(String why) onEnd}) async {
+    started = language;
+    hear = onText;
+    end = onEnd;
+    return null;
+  }
+
+  @override
+  Future<void> stop() async => stopped++;
+  @override
+  Future<void> cancel() async => cancelled++;
+  @override
+  Future<String?> language() async => saved;
+  @override
+  Future<void> setLanguage(String l) async => saved = l;
+}
+
 /// The phone's own lock.
 class FakeGuard extends Guard {
   FakeGuard([this.says]);
@@ -182,6 +234,19 @@ class FakeApi extends Api {
     {'path': '/home/me/projects/blog', 'name': 'blog', 'in': '/home/me/projects', 'branch': 'dev', 'git': true, 'used': _now - 90000, 'trusted': false},
   ];
   Map? tailscale; // null: an older computer
+  Map changes = changed();
+  Map file = {
+    'path': 'src/cart/total.py', 'kind': 'changed', 'fixed': '', 'cut': false, 'binary': false, 'mark': 'm1', 'note': '',
+    'hunks': [
+      {'old': 9, 'new': 9, 'head': 'def total(cart):', 'lines': [' ', '     """What the cart costs."""', '-    return round(round(x, 2), 2)', '+    return round(sum(i.price * i.count for i in cart), 2)  # once is enough, and that is why', '+', '+    # یک بار کافی است']},
+      {'old': 40, 'new': 42, 'head': '', 'lines': [' end', r'\ No newline at end of file']},
+    ],
+  };
+  List<Map> prompts = [
+    {'id': '00000001', 'name': 'My review', 'text': 'Review it the way I like it'},
+    {'id': '00000002', 'name': 'تست', 'text': 'تست‌ها را اجرا کن'},
+  ];
+  final List<String> asked = [];
   final Map<String, Map> says = {}; // what an action answers
 
   @override
@@ -203,6 +268,13 @@ class FakeApi extends Api {
     }
     if (path.startsWith('/v1/session')) return session.get(path);
     if (path == '/v1/status') return st;
+    if (path.startsWith('/v1/change') || path == '/v1/prompts') asked.add(path);
+    if (path == '/v1/prompts') return _json({'prompts': prompts});
+    if (path.startsWith('/v1/change?')) return _json(file);
+    if (path.contains('&commit=')) {
+      return _json({'id': 'a' * 40, 'at': _now - 3600, 'by': 'Me', 'text': 'Round once\n\nTwice was wrong.', 'hidden': 0, 'files': [changedFile('src/cart/total.py', add: 2, del: 1)]});
+    }
+    if (path.startsWith('/v1/changes?')) return _json(changes);
     if (path == '/v1/tailscale') return tailscale ?? (throw ApiError('unknown path', code: 404));
     if (path == '/v1/tasks') return _json(line);
     if (path.startsWith('/v1/projects')) return _json({'projects': projects});

@@ -16,6 +16,7 @@ class ComputerModel extends ChangeNotifier {
   Map<String, dynamic>? hist;
   Map<String, dynamic>? usage; // tokens per day and project; null from a computer that does not count them
   Map taskLine = const {}; // tasks for projects (1.8.0 and later); empty when there are none
+  List<Map>? myPrompts; // ready-made ones of your own (1.9.0 and later); null: not asked yet
   List<Map> events = [];
   List<Map>? profiles;
   List<Map> devices = [];
@@ -108,6 +109,13 @@ class ComputerModel extends ChangeNotifier {
     return l;
   }
 
+  Future<List<Map>> loadPrompts() async {
+    final l = (((await api.get('/v1/prompts')) as Map)['prompts'] as List).cast<Map>();
+    myPrompts = l;
+    _tell();
+    return l;
+  }
+
   /// Runs an action and returns the computer's answer. [show] is drawn at once, until the result is in.
   Future<Map> act(String name, {Map<String, dynamic> body = const {}, String? label, Map<String, Object?> show = const {}}) async {
     if (busy != null) throw ApiError('Wait for "$busy" to finish');
@@ -166,6 +174,9 @@ class ComputerModel extends ChangeNotifier {
   /// The computer knows projects and tasks.
   bool get givesTasks => controls && s['tasks'] != null;
   List<Map> get tasks => ((taskLine['tasks'] as List?) ?? const []).cast<Map>();
+
+  /// The computer shows changes, and keeps prompts.
+  bool get showsChanges => controls && s['changes'] == true;
 
   /// Approvals read from a screen: only yes or no. Those that are in [asks] as well are left out.
   List<Map> get prompts => _list('prompts').where((p) => p['ask'] != true || !controls).toList();
