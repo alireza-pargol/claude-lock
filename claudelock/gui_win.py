@@ -664,7 +664,7 @@ class Window(traymenu.Actions, QMainWindow):
             remote.TITLE, remote.HELP, "terminal", lambda on: self.act(self.ctl.phone_control, on, intent={"control": on})))
         self.b_tail = Badge("…")
         self.b_tail.hide()
-        self.r_tail = self.g_phone.rows.add(Row(tailnet.TITLE, tailnet.HELP, "network", self.b_tail, Glyph("next", 12),
+        self.r_tail = self.g_phone.rows.add(Row(tailnet.TITLE, tailnet.HELP, "vpn", self.b_tail, Glyph("next", 12),
                                                 on_click=self.tailscale_dialog))
         self.tail_at = 0.0
         return self.g_phone
