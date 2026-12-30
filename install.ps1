@@ -39,7 +39,13 @@ if ($Uninstall) {
   Get-ChildItem "$Bin\claude-lock.exe.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   if (Test-Path $Reg) { Remove-Item $Reg -Recurse -Force }
   if (Test-Path -LiteralPath "$Venv\pyvenv.cfg") {
-    try { Remove-Item -LiteralPath $Venv -Recurse -Force } catch { Die "close the Claude Lock window first, then run this again ($Venv is in use)" }
+    # a program that just ended, or a virus scanner, holds its files a moment longer
+    for ($i = 1; Test-Path -LiteralPath $Venv; $i++) {
+      try { Remove-Item -LiteralPath $Venv -Recurse -Force } catch {
+        if ($i -ge 10) { Die "close the Claude Lock window first, then run this again ($Venv is in use)" }
+        Start-Sleep -Seconds 1
+      }
+    }
   }
   Say "removed (settings kept in ~\.config\claude-lock, history in ~\.local\state\claude-lock)"
   exit 0

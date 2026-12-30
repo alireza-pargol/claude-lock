@@ -399,6 +399,13 @@ def processes():
     ok(system.proc_state(b.pid) == "T", "suspended")
     winproc.resume(b.pid)
     ok(system.proc_state(b.pid) == "S", "resumed with one call although two programs had frozen it")
+    seen = []
+    for _ in range(30):
+        winproc.suspend(b.pid)
+        seen.append(system.proc_state(b.pid))
+        winproc.resume(b.pid)
+        seen.append(system.proc_state(b.pid))
+    ok(seen == ["T", "S"] * 30, f"and again, 30 times: {seen.count('T')} frozen, {seen.count('S')} running")
     system.claude_pids = lambda: [x.pid for x in (a, b) if x.poll() is None]
     system.proc_signal = REAL.sig
     ok(set(sessions.freeze([a.pid])) == {a.pid} and [s.frozen for s in sessions.live()].count(True) == 1, "freezing one leaves the other alone")

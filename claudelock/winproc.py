@@ -79,7 +79,11 @@ def state(pid: int) -> str:
 
 
 def suspend(pid: int) -> None:
+    """Windows stops the threads a moment after it was told to: come back when they stand still."""
     _os(lambda: psutil.Process(pid).suspend())
+    end = time.monotonic() + 1
+    while state(pid) == "S" and time.monotonic() < end:
+        time.sleep(0.01)
 
 
 def resume(pid: int) -> None:
