@@ -363,7 +363,7 @@ def make_handler(ctl, fails: _Fails):
                     # setting it up stays at the computer, so without the links: the one to sign in would let
                     # whoever opens it put this computer into a network of theirs
                     d = ctl.tailscale_status()
-                    return self._send(200, {**{k: d[k] for k in ("installed", "state", "ip", "exit", "offered", "ready", "busy")},
+                    return self._send(200, {**{k: d[k] for k in ("installed", "state", "ip", "name", "exit", "offered", "ready", "busy")},
                                             "steps": [{k: s[k] for k in ("key", "title", "done", "text")} for s in d["steps"]]})
                 if u.path == "/v1/events":
                     return self._send(200, events(int(q.get("n", ["40"])[0])))

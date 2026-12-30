@@ -107,7 +107,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   DateTime? _left;
 
-  /// A tap on "… has a question" opens that session.
+  /// A tap on "… has a question" opens that session, one on "No internet" the way out of this phone.
   Future<void> _fromNotification() async {
     if (!loaded) return;
     final t = await const Background().tapped();
@@ -115,9 +115,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final i = computers.indexWhere((c) => c.deviceId == t['computer']);
     if (i < 0) return;
     if (i != current) _open(i);
-    setState(() => tab = 1);
-    Navigator.popUntil(context, (r) => r.isFirst);
     final id = t['session'] ?? '';
+    setState(() => tab = id == ':phone' ? 3 : 1); // see THIS_PHONE in Status.kt
+    Navigator.popUntil(context, (r) => r.isFirst);
+    if (id == ':phone') return;
     if (id.isNotEmpty) await SessionScreen.open(context, model!, id);
   }
 

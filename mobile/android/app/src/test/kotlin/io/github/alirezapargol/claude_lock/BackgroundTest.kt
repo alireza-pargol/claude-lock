@@ -26,6 +26,7 @@ import java.net.Socket
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -258,11 +259,23 @@ class BackgroundTest {
         screenOn()
         until("the computer still answers, its route does not") { title() == "No internet through desk" }
         assertTrue("the button changes the route: not from a locked phone", way()!!.actions[0].isAuthenticationRequired)
+        assertEquals("a tap opens the screen with the same buttons", THIS_PHONE, shadowOf(way()!!.contentIntent).savedIntent.getStringExtra("session"))
 
+        // one look is on its way while the button is pressed, and gets its answer over the new way
+        val slow = CountDownLatch(1)
+        val under = CountDownLatch(1)
+        Way.look = { if (under.count > 0) { under.countDown(); slow.await(5, TimeUnit.SECONDS); Way.Look.FINE } else look.get() }
+        screenOn()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(under.await(5, TimeUnit.SECONDS))
         press("Use my own internet", 2)
         until("the phone is online by itself") { title() == "Online without desk" }
         assertEquals(listOf(" true"), chosen.toList())
         look.set(Way.Look.OWN)
+        slow.countDown()
+        Thread.sleep(300)
+        assertEquals("the late answer changes nothing", "Online without desk", title())
+        assertEquals("dev1", Vault.left(app))
         s.get().onStartCommand(Intent().setAction("watch"), 0, 3)
         until("told when the computer's route works again") { title() == "desk is back" }
         look.set(Way.Look.FINE)

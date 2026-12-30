@@ -49,8 +49,9 @@ object Way {
 
     private fun lookNow(c: Context): Look {
         if (!through(c)) return Look.OWN
-        if (answers(null)) return Look.FINE
-        if (!through(c)) return Look.OWN // changed meanwhile
+        val fine = answers(null)
+        if (!through(c)) return Look.OWN // changed meanwhile: the answer came another way
+        if (fine) return Look.FINE
         @Suppress("DEPRECATION")
         val own = cm(c).allNetworks.filter {
             val n = cm(c).getNetworkCapabilities(it)
@@ -72,7 +73,7 @@ object Way {
      * knows whether it gets anywhere. */
     internal var places = listOf("1.1.1.1" to 80, "1.0.0.1" to 80, "connectivitycheck.gstatic.com" to 80, "www.msftconnecttest.com" to 80)
 
-    internal fun answers(own: Network?, wait: Int = 6_000): Boolean {
+    internal fun answers(own: Network?, wait: Int = 4_000): Boolean {
         val pool = Executors.newFixedThreadPool(places.size)
         try {
             val done = ExecutorCompletionService<Boolean>(pool)

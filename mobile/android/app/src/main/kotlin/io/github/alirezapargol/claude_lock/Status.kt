@@ -51,6 +51,9 @@ fun askOnce(c: Context) {
     })
 }
 
+/** Instead of a session: the screen about this phone's own way out. */
+const val THIS_PHONE = ":phone"
+
 /** Opens the app, at a session when one is named. */
 fun openApp(c: Context, computer: String = "", session: String = ""): PendingIntent {
     val i = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

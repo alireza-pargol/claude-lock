@@ -187,6 +187,9 @@ class WatchService : Service() {
         @Volatile
         private var told = false
 
+        @Volatile
+        private var turn = 0 // how often the user chose another way
+
         fun end() = pool.shutdownNow()
 
         private fun looking() = getSystemService(PowerManager::class.java).isInteractive
@@ -200,13 +203,17 @@ class WatchService : Service() {
 
         /** The user went another way: what is on the screen now is the answer to that. */
         fun answered() {
+            turn++
             told = false
             bad = 0
         }
 
         private fun look() {
             if (!Vault.watching(this@WatchService)) return
-            when (Way.look(this@WatchService)) {
+            val then = turn
+            val found = Way.look(this@WatchService)
+            if (then != turn) return soon() // that was about the way before
+            when (found) {
                 Way.Look.GONE -> {
                     if (++bad >= 2 && !told) {
                         told = true
@@ -230,7 +237,7 @@ class WatchService : Service() {
             told = false
             if (through) {
                 Vault.left(this@WatchService, "")
-                if (looking()) soon(20_000)
+                if (looking()) soon(15_000)
             }
         }
 
@@ -249,7 +256,8 @@ class WatchService : Service() {
 
     /** One notification about the way out, always the latest. */
     private fun way(channel: String, title: String, text: String, c: Computer, button: Pair<String, String>?) {
-        val b = build(channel, title, text)
+        // some phones hide the buttons of a folded notification: a tap opens the screen that has them too
+        val b = build(channel, title, text, openApp(this, c.id, THIS_PHONE))
         if (button != null) b.addAction(Notification.Action.Builder(null, button.second, pending(this, button.first, c.id)).apply {
             if (Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) // not from a locked phone
         }.build())
@@ -323,7 +331,7 @@ class WatchService : Service() {
                     if (!knowsExit) learnExit()
                     if (Vault.left(this@WatchService) == c.id && s.optJSONObject("health")?.optString("level") == "ok") {
                         Vault.left(this@WatchService, "")
-                        way("news", "${c.name} is back", "Its route works again. This phone still uses its own.", c, "back" to "Go through ${c.name}")
+                        way("alerts", "${c.name} is back", "Its route works again. This phone still uses its own.", c, "back" to "Go through ${c.name}")
                     }
                     if (first) Vault.setState(this@WatchService, summary(c, s))
                     prompts(waiting(s))
@@ -431,7 +439,7 @@ class WatchService : Service() {
     }
 
     companion object {
-        internal var sure = 4_000L // until the second look, before anything is said
+        internal var sure = 2_000L // until the second look, before anything is said
 
         private fun intent(c: Context, what: String, computer: String?, prompt: String? = null, key: String? = null) =
             Intent(c, WatchService::class.java).setAction(what).putExtra("computer", computer).putExtra("prompt", prompt).putExtra("key", key)

@@ -709,6 +709,13 @@ ok(code == 200 and fp == q["f"], "ping works and the certificate matches the pin
 _, code, _ = call("GET", "/v1/status", "wrong-token")
 ok(code == 401, "a wrong token is refused")
 system.proxy_check = lambda *a, **k: system.ProxyCheck(True, 120.0, 404)
+real_tail, core.Controller.tailscale_status = core.Controller.tailscale_status, lambda self: {
+    **core.tailnet.read(True, {"BackendState": "NeedsLogin", "AuthURL": "https://login.tailscale.com/a/secret",
+                               "Self": {"DNSName": "desk.tail1.ts.net."}}, {}, {}, True, True, True), "busy": ""}
+_, code, ts = call("GET", "/v1/tailscale", q["t"])
+core.Controller.tailscale_status = real_tail
+ok(code == 200 and ts["name"] == "desk" and "exit" in ts and "offered" in ts, "the phone learns what Tailscale calls this computer")
+ok("secret" not in json.dumps(ts), "but never the link to sign in with")
 _, code, st = call("GET", "/v1/status", q["t"])
 ok(code == 200 and "health" in st and "sessions" in st and "telegram" in st, f"status for the phone: {st['health']['title']}")
 ok(st["telegram"] is None or "token" not in st["telegram"], "the bot token never goes to the phone")
