@@ -184,6 +184,49 @@ class BackgroundTest {
     }
 
     @Test
+    fun questionsOfSessions() {
+        val big = "x".repeat(400)
+        fun prompt(id: String, text: String, long: Boolean, announced: Boolean = true) =
+            """{"id":"$id","key":"$id","label":"api","question":"$text","ask":true,"session":"s1","long":$long,"announced":$announced}"""
+        fun ask(id: String, kind: String, session: String = "s1") =
+            """{"id":"$id","kind":"$kind","label":"${if (session == "s1") "api" else "shop"}","title":"Question","questions":[{"question":"Which colour?"}],"session":"$session","announced":true}"""
+        fun now(prompts: String, asks: String) = """{"health":{"level":"ok"},"connect":"","prompts":[$prompts],"remote":{"on":true,"ready":true,"asks":[$asks]}}"""
+        status = now(listOf(prompt("a1", "Run: ls", false), prompt("a2", big, true), prompt("a3", "# Plan", false), prompt("a4", "Run: later", false, announced = false)).joinToString(),
+            listOf(ask("a1", "approval"), ask("a2", "approval"), ask("a3", "plan"), ask("a5", "question", "s2")).joinToString())
+        Vault.save(app, JSONArray().put(paired()).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent().setAction("watch")).create().startCommand(0, 1)
+        fun open() = notes.allNotifications.filter { "api " in (it.extras.getString(Notification.EXTRA_TITLE) ?: "") || "shop " in (it.extras.getString(Notification.EXTRA_TITLE) ?: "") }
+        until("all but the one that was just asked") { open().size == 4 }
+        fun one(text: String) = open().first { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() == text }
+        assertEquals(listOf("Deny", "Approve"), one("Run: ls").actions.map { it.title })
+        assertEquals("not folded into one", 4, open().map { it.group }.toSet().size)
+        assertTrue("too long to judge here: only in the app", one(big).actions.isNullOrEmpty())
+        assertTrue(one("# Plan").actions.isNullOrEmpty())
+        assertEquals("api has a plan ready", one("# Plan").extras.getString(Notification.EXTRA_TITLE))
+        val q = one("Which colour?")
+        assertTrue(q.actions.isNullOrEmpty())
+        assertEquals("shop has a question", q.extras.getString(Notification.EXTRA_TITLE))
+        fun target(n: Notification) = shadowOf(n.contentIntent).savedIntent.let { "${it.getStringExtra("computer")} ${it.getStringExtra("session")}" }
+        assertEquals("a tap opens that session", "dev1 s2", target(q))
+        assertEquals("dev1 s1", target(one("Run: ls")))
+
+        status = now("", "")
+        waits.put("""{"now":1001,"alerts":[{"t":1001,"kind":"done","title":"api is done","body":"All green","urgent":false,"session":"s1"},
+            {"t":1001,"kind":"done","title":"shop is done","body":"","urgent":false,"session":"s2"}]}""")
+        until("answered elsewhere: gone; done: told, each session by itself") { open().map { it.extras.getString(Notification.EXTRA_TITLE) }.toSet() == setOf("api is done", "shop is done") }
+        assertEquals("dev1 s1", target(one("All green")))
+        s.destroy()
+    }
+
+    @Test
+    fun theAppHearsOnceWhichNotificationOpenedIt() {
+        val i = shadowOf(openApp(app, "dev1", "s1")).savedIntent
+        assertEquals("dev1 s1", "${i.getStringExtra("computer")} ${i.getStringExtra("session")}")
+        assertFalse("without a session: just the app", shadowOf(openApp(app)).savedIntent.hasExtra("computer"))
+    }
+
+    @Test
     fun aComputerWithAnOlderVersion() {
         knowsWait = false
         status = status.replace("\"prompts\":[]", "\"prompts\":[{\"id\":\"p1\",\"key\":\"k1\",\"label\":\"api\",\"question\":\"?\"}]")

@@ -2,7 +2,7 @@ name: claude_lock
 description: Claude Lock for the phone — watch and control the lock on your computer, and check this phone's Claude route.
 publish_to: none
 # Keep in step with claudelock/__init__.py: scripts/version.sh sets both.
-version: 1.5.0+10500
+version: 1.6.0+10600
 
 environment:
   sdk: ^3.5.0
@@ -12,6 +12,7 @@ dependencies:
     sdk: flutter
   crypto: ^3.0.3
   flutter_secure_storage: ^9.2.2
+  local_auth: ^3.0.0
   mobile_scanner: ^7.0.0
   package_info_plus: ^8.0.0
   shared_preferences: ^2.3.0

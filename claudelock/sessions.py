@@ -469,40 +469,52 @@ def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: st
     """Open the session again in a terminal (or tmux) and tell Claude to carry on."""
     if not os.path.isdir(cwd):
         raise system.OpError(f"The session's folder is gone: {cwd}")
-    tname = "claude-" + re.sub(r"[^A-Za-z0-9_-]", "", (label or Path(cwd).name))[:20] + "-" + sid[:6]
-    if system.WINDOWS:
-        from . import wincon
-        mode = cfg.resume_in if cfg.resume_in in ("wt", "console") else "auto"
-        where = wincon.launch(tname, [*_claude_win(), "--resume", sid, *([prompt] if prompt else [])], cwd,
-                              f"Claude · {label or Path(cwd).name}", mode)
-        _note_resume(sid)
-        forget(sid)
-        return f"Resumed {label or sid[:8]} in {where}"
-    claude = claude_bin()
-    cmd = [claude, "--resume", sid]
-    if prompt:
-        cmd.append(prompt)
-    shell = os.environ.get("SHELL") or "/bin/bash"
-    inner = f"{shlex.join(cmd)}; echo; echo '[claude-lock] Claude exited. This shell stays open.'; exec {shlex.quote(shell)} -i"
     title = f"Claude · {label or Path(cwd).name}"
-    mode = resume_mode(cfg)
-
-    if mode.startswith("tmux"):
-        if not shutil.which("tmux"):
-            raise system.OpError("tmux is not installed")
-        r = system.run(_scope(["tmux", "new-session", "-d", "-s", tname, "-c", cwd, shell, "-lc", inner]), 15)
-        if r.returncode != 0:
-            raise system.OpError(f"tmux failed: {r.stderr.strip()}")
-        where = f"tmux session {tname}"
-        if mode == "tmux+terminal" and _has_display():
-            _open_terminal(["tmux", "attach", "-t", tname], cwd, title)
-            where += " (opened in a terminal)"
-    else:
-        _open_terminal([shell, "-lc", inner], cwd, title, mode)
-        where = "a new terminal"
+    # -- : a message that starts with a dash is still a message
+    ask = [*(["--"] if prompt.startswith("-") else []), prompt] if prompt else []
+    where = _launch(sid, ["--resume", sid, *ask], cwd, cfg, label, title)
     _note_resume(sid)
     forget(sid)
     return f"Resumed {label or sid[:8]} in {where}"
+
+
+def start(cwd: str, cfg: Config, prompt: str = "") -> tuple[str, str]:
+    """A new session in a folder: (its id, where it opened)."""
+    import uuid
+    if not os.path.isdir(cwd):
+        raise system.OpError(f"That folder is gone: {cwd}")
+    sid = str(uuid.uuid4())
+    return sid, _launch(sid, ["--session-id", sid, *(["--", prompt] if prompt else [])], cwd, cfg, "",
+                        f"Claude · {Path(cwd).name}")
+
+
+def _launch(sid: str, args: list[str], cwd: str, cfg: Config, label: str, title: str) -> str:
+    """Claude with these arguments in tmux, a terminal or both; returns where, for the message."""
+    tname = base = "claude-" + re.sub(r"[^A-Za-z0-9_-]", "", (label or Path(cwd).name))[:20] + "-" + sid[:6]
+    if system.WINDOWS:
+        from . import wincon
+        mode = cfg.resume_in if cfg.resume_in in ("wt", "console") else "auto"
+        return wincon.launch(tname, [*_claude_win(), *args], cwd, title, mode)
+    shell = os.environ.get("SHELL") or "/bin/bash"
+    inner = (f"{shlex.join([claude_bin(), *args])}; echo; echo '[claude-lock] Claude exited. This shell stays open.'; "
+             f"exec {shlex.quote(shell)} -i")
+    mode = resume_mode(cfg)
+    if not mode.startswith("tmux"):
+        _open_terminal([shell, "-lc", inner], cwd, title, mode)
+        return "a new terminal"
+    if not shutil.which("tmux"):
+        raise system.OpError("tmux is not installed")
+    taken, n = _tmux_sessions(), 2                     # the shell an earlier run left open keeps its name
+    while tname in taken:
+        tname, n = f"{base}-{n}", n + 1
+    r = system.run(_scope(["tmux", "new-session", "-d", "-s", tname, "-c", cwd, shell, "-lc", inner]), 15)
+    if r.returncode != 0:
+        raise system.OpError(f"tmux failed: {r.stderr.strip()}")
+    where = f"tmux session {tname}"
+    if mode == "tmux+terminal" and _has_display():
+        _open_terminal(["tmux", "attach", "-t", tname], cwd, title)
+        where += " (opened in a terminal)"
+    return where
 
 
 def _open_terminal(argv: list[str], cwd: str, title: str, term: str | None = None) -> None:

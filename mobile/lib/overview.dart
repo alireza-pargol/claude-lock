@@ -1,7 +1,9 @@
 // The first screen: is Claude locked and live, what needs you, every check with its repair, stability, activity.
 import 'package:flutter/material.dart';
 
+import 'asks.dart';
 import 'model.dart';
+import 'session.dart';
 import 'widgets.dart';
 
 class Overview extends StatelessWidget {
@@ -16,6 +18,7 @@ class Overview extends StatelessWidget {
           _hero(context),
           const SizedBox(height: 14),
           _quick(context),
+          ...asks(context, m, onOpen: (a) => SessionScreen.open(context, m, '${a['session']}', label: '${a['label']}')),
           ...prompts(context, m),
           _checks(context),
           _network(),
@@ -224,6 +227,8 @@ class Overview extends StatelessWidget {
     'link': Icons.settings_ethernet_rounded,
     'telegram': Icons.send_rounded,
     'prompt': Icons.help_outline_rounded,
+    'answered': Icons.question_answer_outlined,
+    'done': Icons.task_alt_rounded,
     'tokens': Icons.savings_outlined,
     'learn': Icons.school_outlined,
     'report': Icons.event_note_rounded,

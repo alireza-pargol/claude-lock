@@ -84,6 +84,9 @@ class Config:
     # phone app: HTTPS API on this computer (pair with a QR code)
     api_enabled: bool = False
     api_port: int = 8743
+    # control Claude's sessions from the phone: only ever switched on at this computer (it installs hooks)
+    remote_sessions: bool = False
+    remote_notify_after: int = 10             # seconds a question stays unanswered before the phone is told
 
     # Telegram: your own bot (set it up in the app or with `claude-lock telegram setup`)
     telegram: bool = False                    # send alerts

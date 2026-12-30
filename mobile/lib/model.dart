@@ -145,7 +145,16 @@ class ComputerModel extends ChangeNotifier {
   String get killLabel => (s['ks_label'] as String?) ?? 'Kill-switch';
   List<Map> _list(String k) => ((s[k] as List?) ?? const []).cast<Map>();
   List<Map> get sessions => _list('sessions');
-  List<Map> get prompts => _list('prompts');
+
+  /// Sessions can be controlled from here: switched on at the computer (1.6.0 and later know it at all).
+  Map get remote => (s['remote'] as Map?) ?? const {};
+  bool get controls => remote['on'] == true;
+
+  /// Questions and approvals in full, answered with `session-answer`.
+  List<Map> get asks => ((remote['asks'] as List?) ?? const []).cast<Map>();
+
+  /// Approvals read from a screen: only yes or no. Those that are in [asks] as well are left out.
+  List<Map> get prompts => _list('prompts').where((p) => p['ask'] != true || !controls).toList();
   List<Map> get links => _list('links');
   List<Map> get stopped => [
         ..._list('interrupted'),

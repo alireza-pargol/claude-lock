@@ -22,6 +22,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   if [ -x "$VENV/bin/python" ]; then
     "$VENV/bin/python" -I -m claudelock.tokens --forget || true
     "$VENV/bin/python" -I -m claudelock.learn --forget || true
+    "$VENV/bin/python" -I -m claudelock.remote --forget || true
   fi
   rm -f "$BIN/claude-lock" "$BIN/claude-lock-sync" "$APPS/$APP_ID.desktop" "$ICONS/$APP_ID.svg" "$UNIT"
   rm -rf "$VENV"

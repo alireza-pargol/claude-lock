@@ -8,10 +8,12 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'background.dart';
 import 'control.dart';
+import 'guard.dart';
 import 'model.dart';
 import 'overview.dart';
 import 'pair.dart';
 import 'phone.dart';
+import 'session.dart';
 import 'sessions.dart';
 import 'store.dart';
 import 'widgets.dart';
@@ -66,6 +68,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       computers = l;
       loaded = true;
       _open(0);
+      _fromNotification();
     });
     PackageInfo.fromPlatform().then((p) {
       setState(() => version = p.version);
@@ -92,8 +95,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _handOver() => const Background().computers(computers, model?.computer).ignore();
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState s) =>
-      s == AppLifecycleState.resumed ? model?.start() : model?.stop(); // poll only while the app is on screen
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    s == AppLifecycleState.resumed ? model?.start() : model?.stop(); // poll only while the app is on screen
+    if (s == AppLifecycleState.paused) _left = DateTime.now();
+    if (s != AppLifecycleState.resumed) return;
+    // a glance at another app is nothing; the fingerprint dialog itself also takes the app off the screen
+    if (_left != null && DateTime.now().difference(_left!) > const Duration(minutes: 1)) Guard.instance.lock();
+    _left = null;
+    _fromNotification();
+  }
+
+  DateTime? _left;
+
+  /// A tap on "… has a question" opens that session.
+  Future<void> _fromNotification() async {
+    if (!loaded) return;
+    final t = await const Background().tapped();
+    if (t == null || !mounted) return;
+    final i = computers.indexWhere((c) => c.deviceId == t['computer']);
+    if (i < 0) return;
+    if (i != current) _open(i);
+    setState(() => tab = 1);
+    Navigator.popUntil(context, (r) => r.isFirst);
+    final id = t['session'] ?? '';
+    if (id.isNotEmpty) await SessionScreen.open(context, model!, id);
+  }
 
   @override
   void dispose() {
@@ -198,6 +224,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 body: ListView(padding: const EdgeInsets.all(14), children: [ConnectionCheck(m.api)]),
               )));
 
+  int get _waiting => (model?.prompts.length ?? 0) + (model?.asks.length ?? 0);
+
   static const _titles = ['Claude Lock', 'Sessions', 'Control', 'This phone', 'More'];
 
   @override
@@ -257,8 +285,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               const NavigationDestination(icon: Icon(Icons.shield_rounded), label: 'Overview'),
               NavigationDestination(
                   icon: Badge(
-                      isLabelVisible: model?.prompts.isNotEmpty ?? false,
-                      label: Text('${model?.prompts.length ?? 0}'),
+                      isLabelVisible: _waiting > 0,
+                      label: Text('$_waiting'),
                       child: const Icon(Icons.terminal_rounded)),
                   label: 'Sessions'),
               const NavigationDestination(icon: Icon(Icons.tune_rounded), label: 'Control'),
@@ -364,6 +392,7 @@ class _More extends StatelessWidget {
               ),
           ],
         ),
+        if (model?.controls ?? false) const GuardSection(),
         if (computers.isNotEmpty && const Background().supported) const BackgroundSection(),
         Section(title: 'About', children: [
           ListTile(

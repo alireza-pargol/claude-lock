@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import secrets
+import select
 import socket
 import ssl
 import sys
@@ -21,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, config, files, system, usage
+from . import __version__, config, files, remote, system, usage
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -191,7 +192,17 @@ def make_handler(ctl, fails: _Fails):
         return {"message": f"{len(found)} chat(s) found" if found else
                 "No chat yet: send /start to your bot in Telegram, then try again", "chats": found}
 
-    last_write = {"t": 0.0}
+    def session(fn):
+        """An action on a session: refused while the feature is off, whatever the phone believes."""
+        def go(a: dict):
+            remote.need(ctl.cfg)
+            return fn(a)
+        return go
+
+    def text(a: dict, key: str, must: bool = True) -> str:
+        if not isinstance(a.get(key, None if must else ""), str):
+            raise KeyError(f"{key} (text)")
+        return a.get(key, "")
 
     def one_or_all(a: dict, key: str, one, every):
         """An action on one session needs its id; "all" must be asked for in so many words.
@@ -213,6 +224,15 @@ def make_handler(ctl, fails: _Fails):
         "kill": lambda a: one_or_all(a, "pid", lambda p: ctl.kill_session(int(p)), ctl.kill_sessions),
         "resume": lambda a: one_or_all(a, "id", lambda i: ctl.resume_session(str(i)), ctl.resume_all),
         "approve": lambda a: ctl.answer_prompt(str(a["id"]), flag(a, "yes")),
+        "session-send": session(lambda a: remote.send(text(a, "id"), text(a, "text"), text(a, "nonce", False))),
+        "session-unsend": session(lambda a: remote.unsend(text(a, "id"), text(a, "message"))),
+        "session-answer": session(lambda a: remote.answer(
+            text(a, "ask"), flag(a, "yes"), a.get("answers") if isinstance(a.get("answers"), dict) else None,
+            a.get("always"), text(a, "say", False), a.get("stop") is True)),
+        "session-stop": session(lambda a: remote.stop(text(a, "id"))),
+        "session-move": session(lambda a: remote.takeover(text(a, "id"), ctl.cfg)),
+        "session-open": session(lambda a: remote.reopen(text(a, "id"), ctl.cfg)),
+        "session-new": session(lambda a: remote.start(text(a, "folder"), text(a, "text", False), ctl.cfg)),
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "backups-auto": lambda a: ctl.backups_auto(),
@@ -296,6 +316,10 @@ def make_handler(ctl, fails: _Fails):
             self._send(401, {"error": "Not paired (or the pairing was removed). Pair the phone again."})
             return None
 
+        def _hung_up(self) -> bool:
+            """While we make it wait, a phone sends nothing: whatever arrives is the end of the connection."""
+            return bool(select.select([self.connection], [], [], 0)[0])
+
         def do_GET(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
@@ -341,11 +365,29 @@ def make_handler(ctl, fails: _Fails):
                     return self._send(200, [{"id": p.id, "name": p.name, "group": p.group, "proto": p.proto,
                                              "core": p.core, "server": p.server, "tested": p.tested, "current": p.id == cur}
                                             for p in ctl.throne.profiles()])
+                if u.path == "/v1/session" or u.path.startswith("/v1/session/"):
+                    remote.need(ctl.cfg)
+                    one = lambda k, d="": q.get(k, [d])[0]     # noqa: E731
+                    if u.path == "/v1/session":
+                        return self._send(200, remote.open_(one("id"), ctl.cfg, int(one("before")) if one("before") else None))
+                    if u.path == "/v1/session/wait":
+                        return self._send(200, remote.follow(one("id"), ctl.cfg, max(0, int(one("at", "0"))), one("sign"),
+                                                             max(0, min(float(one("s", "25")), 60)), self._hung_up))
+                    if u.path == "/v1/session/item":
+                        return self._send(200, remote.item(one("id"), max(0, int(one("at", "0"))), int(one("n", "0"))))
+                    if u.path == "/v1/session/start":
+                        return self._send(200, {"folders": remote.folders(), "past": remote.past()})
                 if u.path == "/v1/rules":
                     return self._send(200, RULES)
                 if u.path == "/v1/settings":
                     return self._send(200, {k: getattr(ctl.cfg, k) for k in OPTION_KEYS})
                 return self._send(404, {"error": "unknown path"})
+            except OpError as e:
+                return self._send(409, {"error": str(e)})
+            except (ValueError, KeyError) as e:
+                return self._send(400, {"error": f"bad request: {e}"})
+            except (ConnectionError, ssl.SSLError):    # the phone was put away: nobody to answer
+                self.close_connection = True
             except Exception as e:
                 traceback.print_exc()
                 return self._send(500, {"error": str(e)})
@@ -443,6 +485,7 @@ def serve(ctl) -> None:
     srv.secure(CERT, KEY)
     print(f"[claude-lock api] listening on :{ctl.cfg.api_port} ({', '.join(addresses())}), "
           f"{len(devices())} paired device(s), fingerprint {fingerprint()[:16]}…", flush=True)
+    remote.Announcer(ctl.cfg).start()
     srv.serve_forever()
 
 

@@ -51,8 +51,28 @@ fun askOnce(c: Context) {
     })
 }
 
-fun openApp(c: Context): PendingIntent = PendingIntent.getActivity(c, 0,
-    Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+/** Opens the app, at a session when one is named. */
+fun openApp(c: Context, computer: String = "", session: String = ""): PendingIntent {
+    val i = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (session.isNotEmpty()) { // the action keeps them apart: extras alone would make them all the same intent
+        i.setAction("session:$computer/$session").putExtra("computer", computer).putExtra("session", session)
+    }
+    return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+}
+
+/** Everything that waits for an answer and was not answered at the computer right away. Approvals and plans are in
+ * "prompts"; a question with choices is only in "asks", since nobody can answer it with a yes. */
+fun waiting(s: JSONObject): List<JSONObject> {
+    val asks = s.optJSONObject("remote")?.optJSONArray("asks")?.objects() ?: listOf()
+    val kinds = asks.associate { it.optString("id") to it.optString("kind") }
+    val yesOrNo = (s.optJSONArray("prompts")?.objects() ?: listOf()).onEach { it.put("kind", kinds[it.optString("id")] ?: "approval") }
+    val questions = asks.filter { it.optString("kind") == "question" }.map {
+        val asked = it.optJSONArray("questions")?.objects()?.map { q -> q.optString("question") }?.filter(String::isNotBlank) ?: listOf()
+        JSONObject().put("id", it.getString("id")).put("key", it.getString("id")).put("label", it.optString("label")).put("kind", "question")
+            .put("question", asked.joinToString("\n").ifEmpty { it.optString("title") }).put("session", it.optString("session")).put("announced", it.optBoolean("announced", true))
+    }
+    return (yesOrNo + questions).filter { it.optBoolean("announced", true) }
+}
 
 class LockWidget : AppWidgetProvider() {
     override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) {

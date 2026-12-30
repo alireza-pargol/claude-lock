@@ -35,6 +35,7 @@ XML = """<node><interface name="org.kde.StatusNotifierItem">
 <method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method>
 <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
 <method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/><arg type="ai" direction="out"/></method>
+<signal name="ItemsPropertiesUpdated"><arg type="a(ia{sv})"/><arg type="a(ias)"/></signal>
 <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal></interface></node>"""
 
 
@@ -72,9 +73,12 @@ def pixmap(level: str, size: int) -> tuple[int, int, bytes]:
 
 
 class Tray:
-    def __init__(self, on_click, on_item, on_shown=lambda _on: None):
-        """on_click(): the icon itself. on_item(key): a menu entry. on_shown(bool): something shows us, or not any more."""
+    def __init__(self, on_click, on_item, on_shown=lambda _on: None, on_open=lambda: None):
+        """on_click(): the icon itself. on_item(key): a menu entry. on_shown(bool): something shows us, or not any more.
+        on_open(): somebody looks at the menu."""
         self.on_click, self.on_item, self.on_shown = on_click, on_item, on_shown
+        self.on_open = on_open
+        self.nodes, self.kids, self.numbers = {}, {}, {}    # number -> entry, its children; row -> number
         self.level, self.text, self.items, self.revision, self.shown = "off", "Claude Lock", [], 1, False
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         node = Gio.DBusNodeInfo.new_for_xml(XML)
@@ -87,16 +91,38 @@ class Tray:
         for i in self.ids:
             self.bus.unregister_object(i)
 
-    def set(self, level: str, text: str, items: list[tuple[str, str]]) -> None:
-        """items: (key, label); an empty key is a line that cannot be pressed, ("", "") a separator."""
+    def set(self, level: str, text: str, items: list) -> None:
+        """items: traymenu.Entry. GNOME keeps a row for as long as its number is in the menu and never turns one kind
+        of row into another, so a number stands for one row (its place in the tree, its kind and its name), always. Nor does
+        it move rows reliably: rows of one name are counted, and get new words instead of a new place."""
         if (level, text) != (self.level, self.text):
             self.level, self.text = level, text
             for sig in ("NewIcon", "NewToolTip", "NewTitle"):
                 self.bus.emit_signal(None, ITEM, "org.kde.StatusNotifierItem", sig, None)
-        if items != self.items:
-            self.items = items
+        if items == self.items:
+            return
+        old, order = {i: self._props(i) for i in self.nodes}, self.kids
+        self.items, self.nodes, self.kids = items, {}, {}
+        self._number(0, "", items)
+        changed = [(i, p) for i in self.nodes if i in old and (p := self._props(i)) != old[i]]
+        if changed:                                    # new words in a row that stays: LayoutUpdated alone does not say so
+            self.bus.emit_signal(None, MENU, "com.canonical.dbusmenu", "ItemsPropertiesUpdated",
+                                 GLib.Variant("(a(ia{sv})a(ias))", (changed, [])))
+        if self.kids != order:
             self.revision += 1
             self.bus.emit_signal(None, MENU, "com.canonical.dbusmenu", "LayoutUpdated", GLib.Variant("(ui)", (self.revision, 0)))
+
+    def _number(self, parent: int, path: str, items: list) -> None:
+        seen: dict[str, int] = {}
+        for e in items:
+            kind = "line" if not e.text else "menu" if e.items else "text" if not e.key else "item" if e.on is None else "mark"
+            kind += " " + (e.name or e.key.partition(":")[0] or (e.text if e.items else ""))
+            seen[kind] = seen.get(kind, 0) + 1
+            name = f"{path}/{kind}#{seen[kind]}"
+            i = self.numbers.setdefault(name, len(self.numbers) + 1)
+            self.nodes[i] = e
+            self.kids.setdefault(parent, []).append(i)
+            self._number(i, name, e.items)
 
     # ---------- being shown ----------
     def _here(self, *_a) -> None:
@@ -131,26 +157,39 @@ class Tray:
     def _props(self, i: int) -> dict:
         if i == 0:
             return {"children-display": GLib.Variant("s", "submenu")}
-        key, text = self.items[i - 1]
-        if not key and not text:
+        e = self.nodes[i]
+        if not e.text:
             return {"type": GLib.Variant("s", "separator")}
-        return {"label": GLib.Variant("s", text.replace("_", "__")), "enabled": GLib.Variant("b", bool(key))}
+        res = {"label": GLib.Variant("s", e.text.replace("_", "__")), "enabled": GLib.Variant("b", bool(e.key or e.items))}
+        if e.items:
+            res["children-display"] = GLib.Variant("s", "submenu")
+        elif e.on is not None:
+            res["toggle-type"] = GLib.Variant("s", "radio" if e.radio else "checkmark")
+            res["toggle-state"] = GLib.Variant("i", int(e.on))
+        return res
+
+    def _layout(self, i: int, depth: int) -> tuple:
+        kids = [GLib.Variant("(ia{sv}av)", self._layout(k, depth - 1)) for k in self.kids.get(i, [])] if depth else []
+        return i, self._props(i), kids
 
     def _press(self, i: int, what: str) -> None:
-        if what == "clicked" and 0 < i <= len(self.items) and self.items[i - 1][0]:
-            GLib.idle_add(lambda k=self.items[i - 1][0]: self.on_item(k) and False)
+        e = self.nodes.get(i)
+        if what == "clicked" and e and e.key:
+            GLib.idle_add(lambda k=e.key: self.on_item(k) and False)
+        elif what == "opened" and i == 0:
+            GLib.idle_add(lambda: self.on_open() and False)
 
     def _call(self, _c, _s, _path, _iface, name, args, inv) -> None:
-        a, n, out = args.unpack(), len(self.items), None
+        a, out = args.unpack(), None
+        here = lambda i: i == 0 or i in self.nodes     # noqa: E731
         if name in ("Activate", "SecondaryActivate"):
             GLib.idle_add(lambda: self.on_click() and False)
         elif name == "GetLayout":
-            kids = [GLib.Variant("(ia{sv}av)", (i, self._props(i), [])) for i in range(1, n + 1)] if a[0] == 0 and a[1] != 0 else []
-            out = GLib.Variant("(u(ia{sv}av))", (self.revision, (a[0], self._props(a[0]) if 0 <= a[0] <= n else {}, kids)))
+            out = GLib.Variant("(u(ia{sv}av))", (self.revision, self._layout(a[0], a[1]) if here(a[0]) else (a[0], {}, [])))
         elif name == "GetGroupProperties":
-            out = GLib.Variant("(a(ia{sv}))", ([(i, self._props(i)) for i in (a[0] or range(n + 1)) if 0 <= i <= n],))
+            out = GLib.Variant("(a(ia{sv}))", ([(i, self._props(i)) for i in (a[0] or [0, *self.nodes]) if here(i)],))
         elif name == "GetProperty":
-            v = self._props(a[0]).get(a[1]) if 0 <= a[0] <= n else None
+            v = self._props(a[0]).get(a[1]) if here(a[0]) else None
             out = GLib.Variant("(v)", (v or GLib.Variant("s", ""),))
         elif name == "Event":
             self._press(a[0], a[1])
@@ -159,6 +198,8 @@ class Tray:
                 self._press(e[0], e[1])
             out = GLib.Variant("(ai)", ([],))
         elif name == "AboutToShow":
+            if a[0] == 0:
+                self._press(0, "opened")
             out = GLib.Variant("(b)", (False,))
         elif name == "AboutToShowGroup":
             out = GLib.Variant("(aiai)", ([], []))

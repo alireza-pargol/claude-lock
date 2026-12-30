@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, learn, sessions, system, telegram, tokens, usage
+from . import config, files, learn, remote, sessions, system, telegram, tokens, usage
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -37,7 +37,7 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "phone_unpair", "kill_sessions", "kill_session", "freeze_sessions", "thaw_sessions", "resume_session",
        "resume_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
        "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
-       "backups_auto", "send_report"}
+       "backups_auto", "send_report", "phone_control"}
 
 
 THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
@@ -86,21 +86,6 @@ def alert(cfg: Config, kind: str, title: str, body: str, urgent: bool = True) ->
         telegram.send_detached(cfg, f"{icon} Claude Lock · {title}\n{body}".strip())
 
 
-def tray_menu(s: Snapshot | None, connecting: bool = False) -> tuple[str, str, list[tuple[str, str]]]:
-    """The icon beside the clock, on both desktops: its level, its words, and its menu as (key, label);
-    no key: only text, neither: a line."""
-    if s is None:
-        level, text, items = "busy", "Checking…", []
-    else:
-        level, title, detail = s.health
-        text = f"{title}: {detail}" if detail else f"{title} · {s.profile.name}" if s.profile else title
-        items = [("", "Connecting…")] if connecting else [("connect", s.connect_label)] if s.connect_label else []
-        if s.sessions:
-            items.append(("freeze", "Unfreeze Claude" if any(x.frozen for x in s.sessions) else "Freeze Claude"))
-    text = text if len(text) <= 100 else text[:99] + "…"
-    return level, text, [("", text), ("", ""), *items, ("open", "Open Claude Lock"), ("", ""), ("quit", "Quit")]
-
-
 def events(n: int = 50) -> list[dict]:
     try:
         lines = files.read_text(EVENTS).splitlines()[-n:]
@@ -143,6 +128,7 @@ class Snapshot:
     port_open: bool = True                  # Throne's proxy port answers (a profile is started in it)
     route_profile: str = ""
     profile: Profile | None = None
+    choices: list[Profile] = field(default_factory=list)    # it, the backups and the fastest others: a short list to pick from
     rule: bool = False
     hosts: bool = False
     env: bool = False
@@ -158,7 +144,9 @@ class Snapshot:
     interrupted: list[dict] = field(default_factory=list)   # killed by us, can be resumed
     orphans: list[Session] = field(default_factory=list)    # died busy without us
     frozen: dict = field(default_factory=dict)
-    prompts: list[dict] = field(default_factory=list)       # resumed sessions waiting for an approval
+    prompts: list[dict] = field(default_factory=list)       # sessions waiting for an approval
+    asks: list[dict] = field(default_factory=list)          # the same and questions, in full (remote.asks)
+    remote: dict = field(default_factory=dict)              # controlling sessions from the phone (remote.status)
     killswitch: bool | None = None          # the firewall rejects direct packets to Anthropic (live probe)
     ks_wanted: bool = False                 # kill_switch is on in the config
     telegram: dict = field(default_factory=dict)
@@ -292,6 +280,7 @@ def snapshot_json(s: Snapshot) -> dict:
         "telegram": {k: s.telegram.get(k) for k in ("bot", "alerts", "listen", "listening", "error", "has_token", "chats")}
         if s.telegram else None,
         "tokens": s.tokens or None,
+        "remote": {**s.remote, "asks": s.asks},
         "learn": {**s.learn, "rules": s.learn.get("rules", [])[:80]} if s.learn else None,
     }
 
@@ -363,6 +352,7 @@ class Controller:
             rid = th.rule_profile_id()
             s.rule = rid is not None
             s.profile = th.profile(rid or cfg.profile_id) or (th.suggested() if rid is None else None)
+            s.choices = self.choices(s.profile)
             try:
                 s.route_profile = th.route_profile_name()
             except Exception:
@@ -384,7 +374,9 @@ class Controller:
         s.orphans = [o for o in sessions.orphans() if o.id not in live_ids
                      and o.id not in {d.get("id") for d in s.interrupted}]
         s.frozen = sessions.frozen_state()
-        s.prompts = sessions.prompts()
+        s.asks = remote.asks(cfg)
+        s.prompts = remote.prompts(cfg, s.asks)
+        s.remote = remote.status(cfg)
         s.direct = system.direct_sockets(cfg.block_ranges)      # before the probe, which opens one itself
         if s.rule or s.hosts:
             s.killswitch = system.killswitch_active(cfg.block_ranges)
@@ -615,6 +607,11 @@ class Controller:
                 res.append(p.id)
         return [i for i in res if not cur or i != cur.id][:n]
 
+    def choices(self, cur: Profile | None) -> list[Profile]:
+        ps = {p.id: p for p in self.throne.profiles()}
+        ids = [*([cur.id] if cur else []), *self.cfg.failover_profiles, *self.suggest_backups(5)]
+        return [ps[i] for i in dict.fromkeys(ids) if i in ps][:8]
+
     def backups_auto(self, progress: Progress = _noop) -> str:
         ids = self.suggest_backups()
         if not ids:
@@ -843,6 +840,7 @@ class Controller:
     def phone_status(self) -> dict:
         from . import api
         return {"enabled": self.cfg.api_enabled, "running": api.service_running(), "port": self.cfg.api_port,
+                "control": remote.status(self.cfg),
                 "addresses": api.addresses(), "devices": [{k: d.get(k) for k in ("id", "name", "created", "last_seen",
                                                                                  "last_ip")} for d in api.devices()]}
 
@@ -869,6 +867,28 @@ class Controller:
             config.save(self.cfg)
         event("phone", f"Phone access {'on' if on else 'off'}")
         return f"Phone access {'on, port ' + str(self.cfg.api_port) if on else 'off'}{note}"
+
+    def phone_control(self, on: bool = True, progress: Progress = _noop) -> str:
+        """Let paired phones control the sessions, or not. Never offered to the phone itself."""
+        with remote.switching():
+            return self._phone_control(on, progress)
+
+    def _phone_control(self, on: bool, progress: Progress) -> str:
+        if not on:
+            self.cfg.remote_sessions = False           # first, so that nothing is accepted while the hooks go
+            config.save(self.cfg)
+            msg = remote.turn_off(self.cfg.claude_settings)
+        else:
+            msg = remote.turn_on(self.cfg.claude_settings, progress)
+            self.cfg.remote_sessions = True
+            config.save(self.cfg)
+            if self.cfg.api_enabled:                   # an API from before an update knows nothing of this
+                from . import api
+                system.svc("restart", api.SERVICE)
+            else:
+                msg += ". Now turn on Phone access and pair a phone"
+        event("phone", msg)
+        return msg
 
     def phone_pair(self, name: str = "Phone") -> dict:
         from . import api
@@ -1077,7 +1097,7 @@ class Controller:
             if cmd == "resume":
                 return self.resume_session(words[1]) if len(words) > 1 else self.resume_all()
             if cmd in ("prompts", "approve", "deny", "yes", "no"):
-                ps = sessions.prompts()
+                ps = remote.prompts(self.cfg)
                 if cmd == "prompts" or len(words) < 2 and len(ps) != 1:
                     if not ps:
                         return "No session is waiting for an approval"
@@ -1260,11 +1280,11 @@ class Controller:
         return f"Unfroze {s.label}"
 
     def answer_prompt(self, tmux_id: str, yes: bool, progress: Progress = _noop) -> str:
-        p = next((x for x in sessions.prompts() if x["id"] == tmux_id or x["key"] == tmux_id), None)
+        p = next((x for x in remote.prompts(self.cfg) if x["id"] == tmux_id or x["key"] == tmux_id), None)
         if not p:
             raise OpError("That session is no longer waiting for an answer")
-        msg = sessions.answer(p["id"], yes)
-        event("resume", f"{p['label']}: {msg.lower()} — {p['question'].splitlines()[-1][:120]}")
+        msg = remote.answer(p["id"], yes) if p.get("ask") else sessions.answer(p["id"], yes)
+        event("resume", f"{p['label']}: {msg.lower()} — {p['question'].splitlines()[0 if p.get('ask') else -1][:120]}")
         return msg
 
     def freeze_sessions(self, progress: Progress = _noop) -> str:
@@ -1458,7 +1478,7 @@ class Controller:
                         say("kill-switch missing and could not be reloaded without administrator rights")
             if not dry_run:
                 try:
-                    ps = sessions.prompts()
+                    ps = [p for p in remote.prompts(cfg) if not p.get("ask")]     # those the phone API announces
                 except Exception:
                     ps = []
                 for i, pr in enumerate(ps):

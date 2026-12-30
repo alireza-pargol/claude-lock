@@ -40,7 +40,7 @@ class WatchService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             for ((id, name, level) in listOf(
                 Triple("watch", "Watching in the background", NotificationManager.IMPORTANCE_MIN),
-                Triple("alerts", "Drops and approvals", NotificationManager.IMPORTANCE_HIGH),
+                Triple("alerts", "Drops, questions and approvals", NotificationManager.IMPORTANCE_HIGH),
                 Triple("news", "Back again, reports, results", NotificationManager.IMPORTANCE_DEFAULT),
             )) notes.createNotificationChannel(NotificationChannel(id, name, level))
         }
@@ -181,7 +181,7 @@ class WatchService : Service() {
                     }
                     fails = 0
                     if (first) Vault.setState(this@WatchService, summary(c, s))
-                    prompts(s.optJSONArray("prompts")?.objects() ?: listOf())
+                    prompts(waiting(s))
                     if (since < 0) { // a computer before 1.5.0: no alerts from it, only its state
                         rest(30_000)
                         continue
@@ -218,39 +218,48 @@ class WatchService : Service() {
         private fun alert(a: JSONObject) {
             val kind = a.optString("kind")
             // a drop and its end replace each other
-            val tag = if (kind in listOf("down", "up", "kill", "failover")) "route" else kind
+            val session = a.optString("session")
+            val tag = if (kind in listOf("down", "up", "kill", "failover")) "route" else if (session.isNotEmpty()) "$kind-$session" else kind
             note(tag, c.id, if (a.optBoolean("urgent")) "alerts" else "news", a.optString("title"), a.optString("body"),
-                (a.optDouble("t") * 1000).toLong())
+                (a.optDouble("t") * 1000).toLong(), session)
         }
 
         private fun prompts(now: List<JSONObject>) {
             val here = now.associateBy { it.getString("key") }
             for (gone in asked.keys - here.keys) notes.cancel("prompt:${c.id}:$gone", 2)
             for ((key, p) in here) if (key !in asked) {
-                val b = build("alerts", "${p.optString("label")} is waiting for your approval", p.optString("question"))
-                for ((what, label) in listOf("deny" to "Deny", "approve" to "Approve")) {
+                val kind = p.optString("kind")
+                val title = when (kind) {
+                    "question" -> "has a question"
+                    "plan" -> "has a plan ready"
+                    else -> "is waiting for your approval"
+                }
+                val b = build("alerts", "${p.optString("label")} $title", p.optString("question"), openApp(this@WatchService, c.id, p.optString("session")))
+                // no yes here to something that cannot be seen here completely: a tap opens it
+                if (kind == "approval" && !p.optBoolean("long")) for ((what, label) in listOf("deny" to "Deny", "approve" to "Approve")) {
                     val go = pending(this@WatchService, what, c.id, p.getString("id"), key)
                     b.addAction(Notification.Action.Builder(null, label, go).apply {
                         if (Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) // not from a locked phone
                     }.build())
                 }
-                notes.notify("prompt:${c.id}:$key", 2, b.build())
+                notes.notify("prompt:${c.id}:$key", 2, b.setGroup("prompt:$key").build())
             }
             asked = here
         }
     }
 
     // ---------- notifications ----------
-    private fun build(channel: String, title: String, text: String): Notification.Builder {
+    // each in a group of its own: Android would otherwise fold them into one, and the buttons out of sight
+    private fun build(channel: String, title: String, text: String, open: PendingIntent = openApp(this)): Notification.Builder {
         @Suppress("DEPRECATION")
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel) else Notification.Builder(this)
             .setPriority(if (channel == "alerts") Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT)
         return b.setSmallIcon(R.drawable.ic_shield).setColor(0xFFD97757.toInt()).setContentTitle(title).setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(openApp(this)).setAutoCancel(true)
+            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true)
     }
 
-    private fun note(tag: String, computer: String, channel: String, title: String, text: String, at: Long = System.currentTimeMillis()) =
-        notes.notify("$tag:$computer", 2, build(channel, title, text).setWhen(at).setShowWhen(true).build())
+    private fun note(tag: String, computer: String, channel: String, title: String, text: String, at: Long = System.currentTimeMillis(), session: String = "") =
+        notes.notify("$tag:$computer", 2, build(channel, title, text, openApp(this, computer, session)).setWhen(at).setShowWhen(true).setGroup(tag).build())
 
     private fun foreground(text: String) {
         val n = build("watch", text, Vault.computers(this).joinToString(", ") { it.name }).setOngoing(true).setAutoCancel(false).build()

@@ -15,7 +15,8 @@ os.environ["XDG_CONFIG_HOME"] = str(TMP / "config")
 os.environ["XDG_CACHE_HOME"] = str(TMP / "cache")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from claudelock import config, core, sessions, system, throne  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from claudelock import config, core, sessions, system, throne, traymenu  # noqa: E402
 
 src = Path(sys.argv[1] if len(sys.argv) > 1 else Path.home() / ".config/Throne/config/throne.db")
 db = TMP / "throne.db"
@@ -444,13 +445,51 @@ ok("not used" in usage.summary(usage.report(3, TMP / "nothing", noon)), "no tran
 print("the icon beside the clock")
 snap = core.Snapshot(throne_installed=True, throne_running=True, port_open=True, profile=throne.Profile(7, "Oslo", "vless", "", "h", 1),
                      proxy=system.ProxyCheck(True, 90.0, 404))
-keys = lambda *a: [k for k, _t in core.tray_menu(*a)[2] if k]  # noqa: E731
+def flat(items):
+    return [x for e in items for x in (e, *flat(e.items))]
+CFG = config.Config()
+tray = lambda s, c=False: traymenu.menu(s, CFG, c)  # noqa: E731
+keys = lambda *a: [e.key for e in tray(*a)[2] if e.key]  # noqa: E731
+sub = lambda s, t: next((e.items for e in tray(s)[2] if t in e.text), [])  # noqa: E731
 ok(keys(None) == ["open", "quit"], "before the first status")
-ok(keys(snap) == ["connect", "open", "quit"] and core.tray_menu(snap)[0] == snap.health[0], "not locked: Connect")
+ok(keys(snap) == ["connect", "open", "quit"] and tray(snap)[0] == snap.health[0], "not locked: Connect")
 ok(keys(snap, True) == ["open", "quit"], "not while it connects")
 snap.rule = snap.hosts = snap.env = snap.watchdog_active = True
 snap.sessions = [sessions.Session(1, "s", "/w", "", "x", "cli", "busy")]
-ok(keys(snap) == ["freeze", "open", "quit"] and core.tray_menu(snap)[0] == "ok", "locked and live: Freeze instead")
+ok(keys(snap) == ["freeze", "open", "quit"] and tray(snap)[0] == "ok", "locked and live: Freeze instead")
+B = throne.Profile(9, "Backup", "vless", "", "h2", 1)
+snap.choices = [snap.profile, B]
+snap.links = [system.Link(**{**{f.name: None for f in __import__("dataclasses").fields(system.Link)}, "iface": "w", "kind": "wifi", "connected": True})]
+ok([(e.key, e.on) for e in sub(snap, "Profile")] == [("profile:7", True), ("profile:9", False), ("", None), ("profiles", None)], "a profile to pick, the current one marked")
+ok([(e.key, e.on) for e in sub(snap, "goes over")] == [("link:", True), ("link:wifi", False)], "only network cards that exist")
+P = {"id": "a1", "key": "a1", "label": "api", "question": "Run a command\nrm -rf build", "ask": True, "long": False}
+snap.prompts = [P]
+ok([e.key for e in sub(snap, "api is waiting")][-2:] == ["approve:a1", "deny:a1"] and any("rm -rf build" == e.text for e in sub(snap, "api is waiting")),
+   "an approval, with what it is for")
+snap.prompts = [{**P, "long": True}]
+ok([e.key for e in sub(snap, "api is waiting") if e.key] == ["open"], "never a yes to something not shown completely")
+snap.prompts = [{**P, "question": "\n".join("x" * 20)}]
+ok("approve:a1" not in [e.key for e in flat(tray(snap)[2])], "many short lines neither")
+snap.prompts = []
+snap.interrupted = [{"id": "z"}]
+ok("resume" in keys(snap), "interrupted sessions can be resumed")
+snap.interrupted = []
+
+
+class Win(traymenu.Actions):
+    snap, ctl, did = snap, SimpleNamespace(cfg=CFG), []
+    def __getattr__(self, n):  # noqa: E301
+        return lambda *a, **k: self.did.append((n, *a))
+
+
+names = [n for n in ("answer_prompt", "set_profile", "link_on", "link_off", "phone_enable", "phone_control", "check_exit_msg", "restart_throne", "resume_all")]
+Win.ctl.__dict__.update({n: n for n in names})
+w = Win()
+for k in ("approve:a1", "deny:a1", "profile:7", "profile:9", "link:", "link:wifi", "phone", "control", "exit", "throne", "off"):
+    w.tray_pick(k)
+ok(w.did == [("act", "answer_prompt", "a1", True), ("act", "answer_prompt", "a1", False), ("act", "set_profile", 9), ("act", "link_on", "wifi"),
+             ("act", "phone_enable", True), ("act", "phone_control", True), ("act", "check_exit_msg"), ("act", "restart_throne"), ("front",), ("confirm_off",)],
+   "each entry does what it says, and nothing when it is so already")
 
 print("orphans: a session that died while busy")
 (sessions.SESSIONS_DIR / "999999.json").write_text(json.dumps(

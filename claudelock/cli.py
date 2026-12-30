@@ -290,8 +290,9 @@ def main(argv=None) -> None:
     ln.add_argument("--yes", action="store_true", help="reset without asking")
     ln.add_argument("--json", action="store_true")
     ph = sub.add_parser("phone", help="the phone app: pair a phone (QR code), list or remove devices")
-    ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair"])
-    ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id")
+    ph.add_argument("action", nargs="?", default="status", choices=["status", "pair", "on", "off", "unpair", "control"])
+    ph.add_argument("arg", nargs="?", help="pair: device name · unpair: device id · control on|off: let paired phones "
+                                           "read, answer, write to and start Claude sessions")
     sub.add_parser("serve", help=argparse.SUPPRESS)
     op = sub.add_parser("op", help=argparse.SUPPRESS)          # a background action started by a UI
     op.add_argument("oid")
@@ -560,13 +561,20 @@ def main(argv=None) -> None:
             p(f"\n [dim]addresses {', '.join(d['hosts'])} · port {d['port']} · device {d['device']['id']}[/]")
             p(" [dim]Outside home the phone needs a way back here: Tailscale (or another VPN between them).[/]\n")
             return
-        if a.action in ("on", "off"):
+        if a.action == "control" and a.arg:
+            if a.arg not in ("on", "off"):
+                fail("claude-lock phone control on|off")
+            run_action(c.phone_control, a.arg == "on")
+        elif a.action in ("on", "off"):
             run_action(lambda progress: c.phone_enable(a.action == "on", progress))
         elif a.action == "unpair":
             run_action(c.phone_unpair, a.arg or "")
         d = c.phone_status()
         p(f"\n Phone access  {'[green]● on[/]' if d['running'] else '[yellow]○ on, not running[/]' if d['enabled'] else '[dim]○ off[/]'}"
           f"  [dim]port {d['port']} · {', '.join(d['addresses'])}[/]")
+        ctl = d["control"]
+        p(" Control sessions  " + ("[green]● on[/]" if ctl["ready"] else "[yellow]○ on, but its hooks are missing: claude-lock "
+                                   "phone control on[/]" if ctl["on"] else "[dim]○ off · claude-lock phone control on[/]"))
         for x in d["devices"]:
             p(f"  {x['id']}  [bold]{x['name']}[/]  [dim]paired {_ago(x['created'])} · "
               f"last seen {_ago(x['last_seen']) if x['last_seen'] else 'never'} {x.get('last_ip') or ''}[/]")

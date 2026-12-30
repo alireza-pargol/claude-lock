@@ -15,12 +15,13 @@ import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlin.concurrent.thread
 
-class MainActivity : FlutterActivity() {
+/** A FragmentActivity: the fingerprint dialog needs one. */
+class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "claudelock/system").setMethodCallHandler { call, result ->
@@ -54,6 +55,14 @@ class MainActivity : FlutterActivity() {
                     if (Vault.watching(this)) WatchService.start(this, "watch")
                     else if (Vault.state(this) == null) thread { askOnce(applicationContext) } // a widget that is already there
                     result.success(null)
+                }
+                "tapped" -> { // which notification opened the app; said once
+                    val old = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 // reopened from the recent apps
+                    val session = intent?.getStringExtra("session")
+                    val computer = if (old) null else intent?.getStringExtra("computer")
+                    intent?.removeExtra("session")
+                    intent?.removeExtra("computer")
+                    result.success(if (computer == null) null else mapOf("computer" to computer, "session" to (session ?: "")))
                 }
                 "state" -> result.success(background())
                 "watch" -> {
@@ -95,6 +104,12 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /** The app was open already: the new intent is the one to look at. */
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        setIntent(i)
     }
 
     private var asking: MethodChannel.Result? = null

@@ -28,10 +28,14 @@ final _shots = Platform.environment['SHOTS'];
 
 /// The real fonts, from the Flutter that runs this: the default test font is twice as wide, so the
 /// layout would not be the one people see.
-Future<void> _fonts() async {
+Future<void> fonts() async {
   final dir = '${Platform.resolvedExecutable.split('/artifacts/').first}/artifacts/material_fonts';
   Future<ByteData> f(String n) async => ByteData.sublistView(await File('$dir/$n').readAsBytes());
   await (FontLoader('Roboto')..addFont(f('Roboto-Regular.ttf'))..addFont(f('Roboto-Medium.ttf'))..addFont(f('Roboto-Bold.ttf'))).load();
+  final mono = File('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'); // only for the pictures
+  if (_shots != null && mono.existsSync()) {
+    await (FontLoader('monospace')..addFont(mono.readAsBytes().then(ByteData.sublistView))).load();
+  }
   await (FontLoader('MaterialIcons')..addFont(f('MaterialIcons-Regular.otf'))).load();
 }
 
@@ -69,7 +73,7 @@ Finder toggle(String title) => find.descendant(of: find.ancestor(of: find.text(t
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(_fonts);
+  setUpAll(fonts);
 
   setUp(rootBundle.clear); // an answer cached by one test never arrives in the next
 

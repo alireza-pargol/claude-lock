@@ -17,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Sparkline, Static, Switch
 from textual.widgets.option_list import Option
 
-from . import __version__, sessions, system
+from . import __version__, remote, sessions, system
 from .core import Controller, Snapshot, events
 from .system import OpError
 
@@ -285,14 +285,39 @@ class PhonePair(ModalScreen[bool]):
             yield Label("Name of the phone")
             yield Input("My phone", id="ph-name")
             yield Static("", id="ph-qr")
+            yield Static("", id="ph-control")
             with Horizontal(id="dlg-buttons"):
                 yield Button("Close", id="no")
+                yield Button("…", id="control", disabled=True)
                 yield Button("Show QR code", id="yes", variant="primary")
+
+    def on_mount(self) -> None:
+        self.show_control()
+
+    def show_control(self, note: str = "") -> None:
+        st = remote.status(self.ctl.cfg)
+        self.query_one("#ph-control", Static).update(Text(
+            f"{remote.TITLE}: {'on' if st['ready'] else 'on, but its hooks are missing' if st['on'] else 'off'}. "
+            f"{remote.HELP}." + (f"\n{note}" if note else ""), style="dim"))
+        b = self.query_one("#control", Button)
+        b.label = "Stop session control" if st["ready"] else "Allow session control"
+        b.disabled = False
+
+    @work(thread=True)
+    def set_control(self, on: bool) -> None:
+        try:
+            note = f"✓ {self.ctl.phone_control(on)}"
+        except Exception as e:
+            note = f"✗ {e}"
+        self.app.call_from_thread(self.show_control, note)
 
     @on(Button.Pressed)
     def pressed(self, e: Button.Pressed) -> None:
         if e.button.id == "no":
             self.dismiss(True)
+        elif e.button.id == "control":
+            e.button.disabled = True
+            self.set_control(not remote.status(self.ctl.cfg)["ready"])
         else:
             e.button.disabled = True
             self.make()

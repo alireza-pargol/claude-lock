@@ -1,8 +1,11 @@
 // Claude's sessions on the computer: running, waiting for an answer, interrupted.
 import 'package:flutter/material.dart';
 
+import 'asks.dart';
+import 'guard.dart';
 import 'model.dart';
 import 'overview.dart';
+import 'session.dart';
 import 'widgets.dart';
 
 class SessionsScreen extends StatelessWidget {
@@ -13,7 +16,29 @@ class SessionsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final idle = m.busy == null, live = m.sessions, rest = m.stopped;
     return ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
+      ...asks(context, m, onOpen: (a) => SessionScreen.open(context, m, '${a['session']}', label: '${a['label']}')),
       ...prompts(context, m),
+      if (m.controls)
+        Padding(
+          padding: const EdgeInsets.only(top: 14),
+          child: FilledButton.icon(
+              onPressed: () async {
+                if (await Guard.instance.pass(context) && context.mounted) {
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => StartScreen(m)));
+                }
+              },
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Start or reopen a session')),
+        )
+      else if (m.st?['remote'] != null)
+        const Section(title: 'Read and control sessions', children: [
+          ListTile(
+            leading: Icon(Icons.forum_rounded),
+            title: Text('Off'),
+            subtitle: Text('See what Claude does, write to it and answer its questions from here. Turn it on at the computer: '
+                'Claude Lock → Phone → Control sessions, or: claude-lock phone control on'),
+          ),
+        ]),
       Section(
         title: 'Running',
         subtitle: live.isEmpty ? 'None' : '${live.length} session${live.length == 1 ? '' : 's'}',
@@ -49,7 +74,7 @@ class SessionsScreen extends StatelessWidget {
                 const ListTile(
                     leading: Icon(Icons.bedtime_outlined), title: Text('No Claude sessions on this computer right now'))
               ]
-            : [for (final x in live) _tile(context, x)],
+            : [for (final x in live) m.controls ? _row(context, x) : _tile(context, x)],
       ),
       if (rest.isNotEmpty)
         Section(
@@ -84,22 +109,38 @@ class SessionsScreen extends StatelessWidget {
   static String _home(Object? cwd) =>
       '${cwd ?? ''}'.replaceFirst(RegExp(r'^(/home/[^/]+|/Users/[^/]+|[A-Za-z]:\\Users\\[^\\]+)'), '~');
 
-  Widget _tile(BuildContext context, Map x) {
-    final frozen = x['frozen'] == true, idle = m.busy == null;
-    final pill = frozen
+  /// With control: a tap opens the session, everything else is in there.
+  Widget _row(BuildContext context, Map x) {
+    final last = '${x['last_prompt'] ?? ''}';
+    return ListTile(
+      key: ValueKey(x['pid']),
+      leading: Icon(x['where'] == 'VS Code' ? Icons.code_rounded : Icons.terminal_rounded),
+      title: Text('${x['label'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(['${_home(x['cwd'])} · ${x['where']}', if (last.isNotEmpty) '› $last'].join('\n'), maxLines: 2, overflow: TextOverflow.ellipsis),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [_pill(x), const Icon(Icons.chevron_right_rounded)]),
+      onTap: '${x['id'] ?? ''}'.isEmpty ? null : () => SessionScreen.open(context, m, '${x['id']}', label: '${x['label'] ?? ''}'),
+    );
+  }
+
+  Widget _pill(Map x) => x['frozen'] == true
         ? const Pill('frozen', color: Color(0xFF3584E4))
         : x['status'] == 'busy'
             ? const Pill('working', color: Color(0xFFC88800))
             : x['status'] == 'idle'
                 ? const Pill('idle', color: Color(0xFF26A269))
-                : const Pill('?');
+                : x['status'] == 'waiting'
+                    ? const Pill('asks you', color: Color(0xFFE01B24))
+                    : const Pill('?');
+
+  Widget _tile(BuildContext context, Map x) {
+    final frozen = x['frozen'] == true, idle = m.busy == null;
     return ExpansionTile(
       key: ValueKey(x['pid']),
       shape: const Border(),
       leading: Icon(x['where'] == 'VS Code' ? Icons.code_rounded : Icons.terminal_rounded),
       title: Text('${x['label'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text('${_home(x['cwd'])} · ${x['where']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: pill,
+      trailing: _pill(x),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [

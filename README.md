@@ -13,6 +13,8 @@ never let it leak out over another one. Runs on **Linux** and **Windows 10/11**.
 - **See** everything live: proxy, exit country, sessions in detail, 24 h stability, activity.
 - **Control** it from the desktop app, the terminal, the command line, **your phone**, or **your own
   Telegram bot**.
+- **Run your Claude sessions from the phone**, those in VS Code included: read along live, answer Claude's
+  questions, approve or deny a step, send messages, stop, start new ones.
 - **Spend fewer tokens** in Claude Code with the optional token saver: rarely used tools load only
   when needed, and long conversations are compacted between tasks, paced by your 5-hour and weekly
   limits.
@@ -122,7 +124,15 @@ cancelled action always starts Throne again if it had stopped it. Closing the wi
 an action short.
 
 **The icon beside the clock** is a shield in the color of the state (green with a tick, red with a cross,
-yellow with a dash) with *Connect*, *Freeze Claude*, *Open* and *Quit* in its menu. Closing the window keeps
+yellow with a dash). Its menu shows the state, delay and exit, and does the daily work without the window:
+
+- *Connect* or *Repair*, *Freeze Claude*, and *Resume* for interrupted sessions
+- approvals that wait for you, with *Approve* and *Deny*; long ones and plans open in the window
+- the running Claude sessions and what each one is doing
+- *Profile* (current, backups, suggestions), *Claude goes over* (any network, Wi-Fi, LAN) and *Phone*
+- *More*: check the exit IP, restart Throne, connect automatically, turn the lock off
+
+With the window closed, results arrive as a desktop notification. Closing the window keeps
 the app there; *Quit* or `Ctrl+Q` ends it. The watchdog runs either way. KDE, Xfce, Cinnamon and Ubuntu show
 such icons by themselves, plain GNOME needs the
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/); without
@@ -182,7 +192,8 @@ question would wait for someone at the keyboard, so Claude Lock reads it from th
 screen and shows it under **Waiting for your approval** — in the desktop app, on the phone, and in
 Telegram (`/cl prompts`, `/cl approve [n]`, `/cl deny [n]`; TUI `a` / `d`). *Approve* picks the
 highlighted "Yes", *Deny* answers "No". Nothing is approved without you, and only sessions Claude
-Lock started (in tmux) can be answered this way.
+Lock started (in tmux) can be answered this way. With [session control](#sessions-from-the-phone) on, this
+works for every session, VS Code included, with the complete command or change to look at.
 
 ## 6. Wi-Fi only / LAN only
 
@@ -232,13 +243,13 @@ Everything the desktop app does, from your phone, and a check of your **phone's 
 | Tab | What it does |
 |---|---|
 | **Overview** | the state, approvals waiting, a checkup of every part with a repair button next to what is broken, network, stability, token use, activity |
-| **Sessions** | freeze, unfreeze, kill, resume: one or all |
+| **Sessions** | open one to read, answer and write to it; start one; freeze, kill, resume one or all |
 | **Control** | the lock, Wi-Fi / LAN only, kill-switch, profile, sync and restart of Throne, what happens on a drop, backup profiles, token saver, learning and its rules, Telegram, paired phones |
 | **This phone** | a guide to lock the phone itself, with a check for every step |
 | **More** | computers, a connection check, what happens while the app is closed, updates |
 
-Three things stay on the computer: turning phone access on, pairing a phone, and Telegram's proxy and
-forward command (a command that runs on your computer is never set from a phone).
+Four things stay on the computer: turning phone access on, pairing a phone, turning session control on, and
+Telegram's proxy and forward command (a command that runs on your computer is never set from a phone).
 
 ### Install
 
@@ -264,13 +275,56 @@ phones with *Remove*. At home both just need the same network (the computer on y
 hotspot works too); outside, install [Tailscale](https://tailscale.com) on both. Actions that need
 your sudo password are refused from the phone instead of popping a dialog on an unattended screen.
 
+### Sessions from the phone
+
+Switch it on at the computer: *Phone → Control sessions* (or `claude-lock phone control on`; TUI: `m`). Then
+*Sessions* in the app opens any running session:
+
+- **Read along**: what you and Claude wrote, and every step with its command, its change and its result, as it
+  happens. Older messages load as you scroll up.
+- **Answer questions**: the ones with choices (one or several), or in your own words.
+- **Approve or deny a step**, with a reason Claude reads, or with one of the "do not ask again" rules Claude Code
+  offers. A plan can be approved or sent back with what should change.
+- **Write to it.** A message that cannot be delivered yet waits in line and can be taken back.
+- **Stop**, freeze or end it, open it again, or **start a new one** in any folder you have already trusted in
+  Claude Code. Conversations from the past are there to read and reopen.
+
+Questions are also open at the computer, and the first answer counts. The phone gets a notification when one is
+still open after 10 seconds, and when Claude is done with something you asked for from the phone
+(*Watch in the background*, below).
+
+| | In VS Code, or a plain terminal | In tmux |
+|---|---|---|
+| Read, answer, approve, deny | ✓ | ✓ |
+| Message while Claude is idle | at once | at once |
+| Message while Claude works | when this turn is done | at once |
+| `/` commands | – | ✓ |
+| Stop | when the step it is on is done | at once |
+
+**Continue here** (in the session's menu) moves a session from the left column to the right one: it closes in VS
+Code or the terminal and carries on in tmux with the same conversation. `tmux attach` brings it back to your
+screen. Sessions the phone starts run in tmux from the beginning. (Windows has no tmux: all sessions there are as
+in the left column.)
+
+Good to know:
+
+- In a VS Code window Claude's answers appear as usual, but your messages from the phone may not be shown there.
+- A session that was already idle when you switched this on may not listen yet. The app says so: write to it once
+  at the computer, or use *Continue here*.
+- **Safety**: whoever controls a session can run things on your computer. It is off until you switch it on at the
+  computer, only paired phones can use it, and the app asks for your fingerprint, face or PIN first
+  (*More → Session control*). Every message and answer goes straight to your computer, as everything else.
+- It works through [hooks](https://code.claude.com/docs/en/hooks) in `~/.claude/settings.json`. Switching it off
+  or uninstalling takes them out again.
+
 ### While the app is closed (Android)
 
 *More → While the app is closed*:
 
 - **Watch in the background**: a notification when the route drops or comes back, when Claude leaves from the
-  wrong country, and when a resumed session waits for your approval, with **Approve** and **Deny** in the
-  notification (a locked phone asks to be unlocked first). The phone keeps one question open at the
+  wrong country, and when a session waits for you, with **Approve** and **Deny** in the
+  notification (a locked phone asks to be unlocked first; what is too long to show there, a plan or a question
+  opens in the app). The phone keeps one question open at the
   computer, which answers when something happens, so nothing is polled and no push service is
   involved. Android shows a quiet permanent notification for it. Allow *unrestricted* battery use, or Android
   may delay the alerts while the phone sleeps.
@@ -349,6 +403,7 @@ claude-lock usage [-d 7] [--json]  tokens per day and per project
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
 claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
+claude-lock phone control on | off   let paired phones read, answer, write to and start Claude sessions
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
 claude-lock tokens [on|off|remove|mode [M]]   the token saver (--json for its status)
 claude-lock learn [on|off|remove|mode [M]|forget N|reset]   the learning mod (--json)
@@ -391,6 +446,8 @@ defaults; most of them can be changed in the app.
 | `daily_report`, `daily_report_hour` | `false`, `21` | one summary a day, at this hour |
 | `kill_switch` | `true` | load the nftables kill-switch with the lock |
 | `api_enabled`, `api_port` | `false`, `8743` | phone access |
+| `remote_sessions` | `false` | [control sessions](#sessions-from-the-phone) from the phone; switch it in the app or with `claude-lock phone control`, which also add the hooks |
+| `remote_notify_after` | `10` | seconds a question stays open before the phone gets a notification |
 | `telegram`, `telegram_listen`, `telegram_forward`, `telegram_proxy` | | the bot |
 | `domains_suffix`, `hosts_names`, `block_ranges`, `blocked_countries` | from `rules.json` | entries you add here are **added** to the shared rules |
 
@@ -410,6 +467,7 @@ there reaches every install and phone.
 | Services (user) | `claude-lock` (watchdog), `claude-lock-api` (phone), `claude-lock-bot` (Telegram) |
 | Settings | `~/.config/claude-lock/` (`config.toml`, `telegram.env`, `api/`) |
 | State, history, logs | `~/.local/state/claude-lock/` (`events.jsonl`, `history.jsonl`, `ops/` …) |
+| Session control | `hooks` in `~/.claude/settings.json` (backed up first); messages and answers on their way in `remote/` in the state folder |
 | Token saver | `enabledPlugins`, `pluginConfigs`, `autoCompactWindow` in `~/.claude/settings.json` (backed up first, to `settings.json.before-tokens`); `tokens.json`, `tokens-live.json`, `tokens-own.json` in the state folder |
 | Learning | `enabledPlugins`, `pluginConfigs` in `~/.claude/settings.json`; what it learned in `~/.claude/plugins/store/tailor_*.json`; `learn.json`, `learn-live.json`, `learn-own.json` in the state folder |
 | Both mods | the `claude-lock` plugin marketplace, if Claude Lock added it (`mods-own.json` in the state folder) |
@@ -430,10 +488,15 @@ proxy env, watchdog) and unfreezes every session.
 - **A session was not reopened**: it was idle (nothing to continue), stopped by you with Esc, or
   interrupted 3 times in 30 min. *Interrupted → Resume* reopens it by hand.
 - **The phone cannot reach the computer** / "No route": is a VPN (Throne) on the phone? Let it
-  bypass local addresses (*Bypass LAN* / private IPs direct), otherwise it sends the computer's
-  local address into the tunnel. Also: same network? *Phone access* on? Outside home, Tailscale on
+  bypass local addresses, otherwise it sends the computer's local address into the tunnel. In Throne:
+  *Settings → TUN / VPN → Bypass private ranges* on. If Android's *Block connections without VPN* is on, it
+  stops everything outside the tunnel, so turn *Bypass private ranges* **off** and keep the rule *private IP →
+  direct* in the route profile: Throne then passes local addresses on itself. Also: same network? *Phone access* on? Outside home, Tailscale on
   both. Reinstalled Claude Lock? Pair again (the certificate changed). A single missed check only
   shows *Reconnecting…*; the error appears when it keeps failing.
+- **A session cannot be written to from the phone**: it was idle since before session control was switched on.
+  Write to it once at the computer, or use *Continue here*. If no session can: `claude-lock phone` tells whether
+  the hooks are still there, and `claude-lock phone control on` adds them again.
 - **Watchdog log**: *menu → Watchdog log*, or `journalctl --user -u claude-lock -f`.
 - **Test the watchdog safely**: `claude-lock watch --dry-run` (checks and reports, never acts).
 
@@ -451,7 +514,7 @@ claude-lock off               # undo the lock
 ./install.sh --uninstall      # remove the app (settings stay in ~/.config/claude-lock)
 ```
 
-Uninstalling also takes the token saver and the learning mod out of Claude Code if Claude Lock
+Uninstalling also takes the hooks of session control out of Claude Code's settings, and the token saver and the learning mod out of Claude Code if Claude Lock
 installed them; a copy you installed yourself from GitHub is only switched off.
 
 ## 15. Development
@@ -462,8 +525,13 @@ claudelock/sessions.py   reading, freezing, killing and resuming Claude Code ses
 claudelock/system.py     OS: sudo, /etc/hosts, network, nftables, processes
 claudelock/throne.py     Throne's database and process
 claudelock/api.py        the phone API
+claudelock/remote.py     sessions from the phone: hooks in and out, messages, questions, stop, move, start
+claudelock/remote_hook.py    what Claude Code runs for it (standard library only: it starts for every step)
+claudelock/feed.py       a transcript as the phone shows it, by byte position
 claudelock/telegram.py   the bot
 claudelock/gui.py, tui.py, cli.py    the three faces
+claudelock/traymenu.py   what the menu of the icon beside the clock holds, for Linux and Windows
+claudelock/tray.py       that icon and menu on Linux, over D-Bus
 scripts/icon.py          the icon: one SVG, rendered for desktop, Android and iOS
 claudelock/winsys.py     system.py's functions for Windows (it replaces them at import)
 claudelock/winadmin.py   the short list of jobs that run as administrator
@@ -477,6 +545,7 @@ claudelock/learn.py      learning: installs the mod, its status, mode, forget an
 claudelock/modkit.py     what both share: finding `claude`, installing and removing a mod
 claudelock/mods/         the mods themselves (TypeScript, loaded by Claude Code): tokenban, tailor
 mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
+mobile/lib/session.dart  one session, live; asks.dart: questions and approvals; guard.dart: fingerprint or PIN
 mobile/lib/              its screens: overview, sessions, control, phone (the guide), pair, main (tabs, More)
 ```
 
@@ -490,6 +559,7 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
+~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_mods.py      # token saver and learning on Linux
 cd mobile && flutter test
 cd android && ./gradlew :app:testDebugUnitTest      # the Android background parts (after a first `flutter build apk`)

@@ -18,9 +18,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, sessions, system, usage
+from . import __version__, config, remote, sessions, system, traymenu, usage
 from .config import CONFIG_FILE, STATE_DIR
-from .core import Controller, Snapshot, _op_busy, events, tray_menu
+from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
                          SwitchRow, UptimeChart, button, icon_button, label, qss, tray_icon)
 from .system import OpError
@@ -206,7 +206,7 @@ class PairDialog(QDialog):
 
 
 # ---------- the window ----------
-class Window(QMainWindow):
+class Window(traymenu.Actions, QMainWindow):
     _call = Signal(object)
 
     LOCK_SUB = "Pin Claude to one Throne profile, block direct access, pause sessions when it drops"
@@ -361,7 +361,7 @@ class Window(QMainWindow):
 
     def build_sessions(self) -> list[QWidget]:
         self.g_prompts = Group("Waiting for your approval",
-                               "A resumed session asks before a risky step. Answer here, on the phone or in Telegram.")
+                               "A session asks before it goes on. Answer here, on the phone or in Telegram.")
         self.g_prompts.hide()
         self.b_freeze = button("Freeze all", self.toggle_freeze, "flat")
         self.g_sessions = Group("Claude sessions", "", self.b_freeze, button("Kill all", self.confirm_kill, "flat-red"))
@@ -602,7 +602,9 @@ class Window(QMainWindow):
         self.sw_phone = self.g_phone.rows.add(SwitchRow(
             "Phone access", "", "phone", lambda on: self.act(self.ctl.phone_enable, on, intent={"phone": on})))
         self.g_phone.rows.add(Row("Pair a phone", "Shows a QR code to scan with the app", "add", Glyph("next", 12),
-                                  on_click=lambda: PairDialog(self).exec()))
+                                  on_click=self.pair_dialog))
+        self.sw_control = self.g_phone.rows.add(SwitchRow(
+            remote.TITLE, remote.HELP, "terminal", lambda on: self.act(self.ctl.phone_control, on, intent={"control": on})))
         return self.g_phone
 
     def build_telegram(self) -> QWidget:
@@ -693,33 +695,31 @@ class Window(QMainWindow):
             self.tray = None
 
     def render_tray(self) -> None:
-        view = tray_menu(self.snap, bool(self.intent.get("lock")))
+        view = traymenu.menu(self.snap, self.ctl.cfg, bool(self.intent.get("lock")))
         if not self.tray or view == self.tray_view or self.tray_items.isVisible():    # an open menu stays as it is
             return
         self.tray_view = view
         level, text, items = view
         self.tray.setIcon(tray_icon(level))
         self.tray.setToolTip(f"Claude Lock\n{text}")
+        for sub in self.tray_items.findChildren(QMenu):
+            sub.deleteLater()
         self.tray_items.clear()
-        for key, words in items:
-            if not key and not words:
-                self.tray_items.addSeparator()
-                continue
-            a = self.tray_items.addAction(words.replace("&", "&&"))
-            a.setEnabled(bool(key))
-            a.triggered.connect(lambda _c=False, k=key: self.tray_pick(k))
+        self._fill(self.tray_items, items)
 
-    def tray_pick(self, key: str) -> None:
-        if key == "connect":
-            if self.snap and not self.snap.profile:    # it asks which profile: that needs the window
-                self.front()
-            self.connect_now()
-        elif key == "freeze":
-            self.toggle_freeze()
-        elif key == "open":
-            self.front()
-        elif key == "quit":
-            self.leave()
+    def _fill(self, menu: QMenu, items: list) -> None:
+        for e in items:
+            words = e.text.replace("&", "&&")
+            if not words:
+                menu.addSeparator()
+            elif e.items:
+                self._fill(menu.addMenu(words), e.items)
+            else:
+                a = menu.addAction(words)
+                a.setEnabled(bool(e.key))
+                a.setCheckable(e.on is not None)
+                a.setChecked(bool(e.on))
+                a.triggered.connect(lambda _c=False, k=e.key: self.tray_pick(k))
 
     def on_tray(self, on: bool) -> None:
         self.set_opt(tray=on)
@@ -1137,6 +1137,8 @@ class Window(QMainWindow):
 
     def _show_phone(self, d: dict) -> None:
         self.sw_phone.set(self.intent.get("phone", d["enabled"]))
+        self.sw_control.set(self.intent.get("control", d["control"]["on"]))
+        self.sw_control.set_sub(remote.MISSING if d["control"]["on"] and not d["control"]["ready"] else remote.HELP)
         self.sw_phone.set_sub(
             (f"Running · port {d['port']} · {', '.join(d['addresses'])}" if d["running"] else
              "On, but the service is not running") if d["enabled"] else "Off: nothing listens for the phone")
@@ -1286,6 +1288,7 @@ class Window(QMainWindow):
                         self.intent.pop(k, None)
                 if not r.get("cancelled"):
                     self.toast(("✓ " if r["ok"] else "✗ ") + r["msg"], 5 if r["ok"] else 9)
+                    self.tray_result(r["ok"], r["msg"], self.isVisible())
                 if self.session_ops.pop(oid, None):
                     self.session_key = None
                 changed = True
@@ -1378,6 +1381,14 @@ class Window(QMainWindow):
             if Ask(self, f"Switch Claude to {p.name}?", body, "Switch").exec():
                 self.act(self.ctl.set_profile, p.id)
         ProfileDialog(self, self.current(), picked).exec()
+
+    def pair_dialog(self) -> None:
+        PairDialog(self).exec()
+
+    def confirm_off(self) -> None:
+        if Ask(self, "Turn the lock off?", "Claude is no longer kept on its profile, and nothing blocks a direct connection.",
+               "Turn off", "red").exec():
+            self.act(self.ctl.lock_off, intent={"lock": False})
 
     def confirm_kill(self) -> None:
         n = len(self.snap.sessions) if self.snap else 0

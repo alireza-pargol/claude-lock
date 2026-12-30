@@ -1,8 +1,10 @@
 // A computer that answers like the real API, for the screens.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:claude_lock/api.dart';
 import 'package:claude_lock/background.dart';
+import 'package:claude_lock/guard.dart';
 import 'package:claude_lock/phone_checks.dart';
 
 final computer = Computer(
@@ -48,15 +50,144 @@ Map<String, dynamic> status() => jsonDecode(jsonEncode({
         'auto_connect': true, 'daily_report': true, 'daily_report_hour': 21},
     })) as Map<String, dynamic>;
 
+Map<String, dynamic> _json(Object o) => jsonDecode(jsonEncode(o)) as Map<String, dynamic>;
+
+const colours = {
+  'question': 'Which colours?',
+  'header': 'Colour',
+  'multiSelect': true,
+  'options': [
+    {'label': 'Red', 'description': 'Like the old shop'},
+    {'label': 'Blue', 'description': 'Calm'},
+    {'label': 'Green', 'description': 'Fresh'},
+  ],
+};
+const database = {
+  'question': 'کدام پایگاه داده؟',
+  'header': 'DB',
+  'options': [
+    {'label': 'SQLite', 'description': 'یک فایل، بدون سرور'},
+    {'label': 'Postgres', 'description': 'For many writers', 'preview': 'CREATE TABLE orders (\n  id serial\n);'},
+  ],
+};
+
+Map<String, dynamic> ask(String id, String kind, {String session = 's1', Map<String, Object?> more = const {}}) => _json({
+      'id': id, 'session': session, 'label': 'Fix the checkout', 'cwd': '/home/me/projects/shop', 'kind': kind, 'tool': 'Bash', 'at': _now,
+      'title': 'Run a command', 'detail': '', 'body': '', 'edits': <Map>[], 'cut': false, 'questions': null, 'always': <Map>[], 'announced': true,
+      ...more,
+    });
+
+Map<String, dynamic> question([String id = 'q1']) => ask(id, 'question', more: {'title': 'Which colours?', 'questions': [colours, database]});
+Map<String, dynamic> approval([String id = 'a1']) => ask(id, 'approval', more: {
+      'title': 'Remove the old build', 'body': 'rm -rf build && npm run build',
+      'always': [{'n': 0, 'label': 'Always allow Bash(npm run build) in this project'}],
+    });
+
+/// A computer where session control is on.
+Map<String, dynamic> controlled([List<Map> asks = const []]) => status()
+  ..['remote'] = {'on': true, 'ready': true, 'asks': asks}
+  ..['prompts'] = [
+    for (final a in asks)
+      if (a['kind'] != 'question') {'id': a['id'], 'key': a['id'], 'label': a['label'], 'question': a['title'], 'ask': true, 'session': a['session']},
+    {'id': 'p1', 'label': 'api server', 'question': 'Do you trust this folder?'},
+  ];
+
+/// One conversation on that computer.
+class FakeSession {
+  List<Map> items = [
+    {'at': 900, 'n': 0, 'k': 'user', 't': 1, 'via': 'you', 'text': 'Fix the checkout, please', 'cut': false},
+    {'at': 950, 'n': 0, 'k': 'claude', 't': 2, 'text': '## What I found\n\nThe **total** was rounded `twice`:\n\n- in the cart\n- in the invoice\n\n| Where | Off by |\n|---|---|\n| Cart | 0.01 |\n\n```\nround(round(x, 2), 2)\n```', 'cut': false},
+    {'at': 1000, 'n': 0, 'k': 'tool', 't': 3, 'id': 't1', 'tool': 'Edit', 'title': 'Edit cart.py', 'detail': '/home/me/projects/shop/cart.py', 'body': '',
+      'edits': [{'old': 'round(round(x, 2), 2)', 'new': 'round(x, 2)'}], 'cut': false},
+    {'at': 1050, 'n': 0, 'k': 'result', 't': 4, 'id': 't1', 'text': 'The file was updated', 'cut': false, 'bad': false},
+    {'at': 1100, 'n': 0, 'k': 'user', 't': 5, 'via': 'phone', 'text': 'حالا تست‌ها را اجرا کن', 'cut': false},
+    {'at': 1150, 'n': 0, 'k': 'tool', 't': 6, 'id': 't2', 'tool': 'Bash', 'title': 'Run the tests', 'detail': '', 'body': 'pytest -q', 'edits': <Map>[], 'cut': false},
+  ];
+  int first = 900, next = 1200;
+  bool more = true;
+  int opened = 0;
+  Map<String, dynamic> state = {
+    'id': 's1', 'running': true, 'pid': 11, 'cwd': '/home/me/projects/shop', 'status': 'busy', 'waiting_for': '', 'frozen': false,
+    'where': 'VS Code', 'reach': 'turns', 'movable': true, 'asks': <Map>[], 'queued': <Map>[],
+  };
+  Completer<Map>? _open;
+  final List<String> waits = [];
+
+  Map get page => _json({'items': items, 'first': first, 'next': next, 'more': more, 'state': state, 'sign': 'x', 'label': 'Fix the checkout'});
+
+  /// Something happened at the computer: the phone's open request is answered.
+  void push({List<Map> items = const [], Map<String, Object?> now = const {}, bool reset = false}) {
+    state = {...state, ...now};
+    next += 10 * items.length;
+    _open!.complete(_json({'items': items, 'next': next, 'state': state, 'sign': 'x$next', if (reset) 'reset': true}));
+    _open = null;
+  }
+
+  void fail(ApiError e) {
+    final c = _open!;
+    _open = null;
+    c.completeError(e);
+  }
+
+  Future<Map> get(String path) {
+    final u = Uri.parse(path);
+    if (u.path.endsWith('/wait')) {
+      waits.add('${u.queryParameters['at']}');
+      return (_open = Completer<Map>()).future;
+    }
+    if (u.path.endsWith('/item')) return Future.value({'k': 'result', 'text': 'Everything, all of it'});
+    if (u.queryParameters['before'] != null) {
+      return Future.value(_json({
+        'items': [
+          {'at': 10, 'n': 0, 'k': 'user', 't': 0, 'via': 'you', 'text': 'The very first message', 'cut': false},
+          {'at': 20, 'n': 0, 'k': 'note', 't': 0, 'text': 'Conversation summarised'},
+        ],
+        'first': 10, 'next': 30, 'more': false, 'state': state, 'sign': 'x', 'label': 'Fix the checkout',
+      }));
+    }
+    opened++;
+    return Future.value(page);
+  }
+}
+
+/// The phone's own lock.
+class FakeGuard extends Guard {
+  FakeGuard([this.says]);
+  String? says; // null: it is you
+  int asked = 0;
+  @override
+  Future<String?> ask() async {
+    asked++;
+    return says;
+  }
+}
+
 class FakeApi extends Api {
   FakeApi([Map<String, dynamic>? s]) : st = s ?? status(), super(computer);
   Map<String, dynamic> st;
   ApiError? fails;
   final List<(String, Map<String, dynamic>)> done = [];
+  final FakeSession session = FakeSession();
+  final Map<String, Map> says = {}; // what an action answers
 
   @override
-  Future<dynamic> get(String path) async {
+  Api fork() => this;
+
+  @override
+  Future<dynamic> get(String path, {Duration timeout = const Duration(seconds: 20)}) async {
     if (fails != null) throw fails!;
+    if (path == '/v1/session/start') {
+      return _json({
+        'folders': [
+          {'path': '/home/me/projects/shop', 'name': 'shop', 'used': _now},
+          {'path': '/home/me/api', 'name': 'api', 'used': 0},
+        ],
+        'past': [
+          {'id': 's7', 'label': 'سبد خرید را بازنویسی کن', 'cwd': '/home/me/projects/shop', 'updated': _now - 7200, 'last_prompt': 'x'},
+        ],
+      });
+    }
+    if (path.startsWith('/v1/session')) return session.get(path);
     if (path == '/v1/status') return st;
     if (path == '/v1/profiles') {
       return jsonDecode('[{"id":28,"name":"Frankfurt","group":"Main","proto":"VLESS","server":"203.0.113.7","current":true},'
@@ -84,7 +215,7 @@ class FakeApi extends Api {
   Future<Map> action(String name, [Map<String, dynamic> body = const {}]) async {
     if (fails != null) throw fails!;
     done.add((name, body));
-    return {'message': 'Done', if (name == 'telegram-detect') 'chats': [{'id': '77', 'name': 'Me'}]};
+    return says[name] ?? {'message': 'Done', if (name == 'telegram-detect') 'chats': [{'id': '77', 'name': 'Me'}]};
   }
 
   @override

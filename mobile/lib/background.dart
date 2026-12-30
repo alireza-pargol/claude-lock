@@ -26,6 +26,16 @@ class Background {
   Future<Map<String, bool>> state() async => await _native.invokeMapMethod<String, bool>('state') ?? const {};
   Future<Map<String, bool>> watch(bool on) async => await _native.invokeMapMethod<String, bool>('watch', on) ?? const {};
 
+  /// The notification that opened the app: {computer, session}, once.
+  Future<Map<String, String>?> tapped() async {
+    if (!supported) return null;
+    try {
+      return await _native.invokeMapMethod<String, String>('tapped');
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   /// Opens Android's own screen or question: notifications, battery, widget, tile.
   Future<void> open(String what) => _native.invokeMethod(what);
 }
@@ -84,7 +94,7 @@ class _BackgroundSectionState extends State<BackgroundSection> with WidgetsBindi
         );
     return Section(title: 'While the app is closed', children: [
       Toggle(Icons.notifications_active_rounded, 'Watch in the background',
-          'A notification when the route drops or comes back, and when a session waits for your approval, with Approve and Deny', on, _watch),
+          'A notification when the route drops or comes back, when a session waits for you, and when what you asked for is done', on, _watch),
       if (s['notifications'] == false)
         row(Icons.notifications_off_rounded, 'Notifications are off', 'Android does not let this app show any', 'Allow', 'notifications'),
       if (on && s['battery'] == false)

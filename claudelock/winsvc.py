@@ -345,6 +345,12 @@ def uninstall() -> int:
                 print(f"> {msg}")
         except system.OpError as e:
             print(f"x {name}: {e} (run 'claude plugin uninstall {mod.ID}' yourself)")
+    try:
+        from . import remote
+        if msg := remote.forget():
+            print(f"> {msg}")
+    except system.OpError as e:
+        print(f"x session control: {e}. Remove the hooks that name remote_hook.py yourself")
     if note := system.phone_port(0, False):
         print(f"> note{note}")
     return 0

@@ -19,8 +19,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import sessions, system, usage  # noqa: E402
-from .core import Controller, Snapshot, events, tray_menu  # noqa: E402
+from . import remote, sessions, system, usage  # noqa: E402
+from . import traymenu  # noqa: E402
+from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
 
 APP_ID = "io.github.alirezapargol.ClaudeLock"
@@ -404,7 +405,7 @@ class ProfileDialog(Adw.Dialog):
         self.on_pick(row.profile)
 
 
-class Window(Adw.ApplicationWindow):
+class Window(traymenu.Actions, Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title="Claude Lock", default_width=500,
                          default_height=int(os.environ.get("CLAUDE_LOCK_SHOT_H", 860)))
@@ -576,7 +577,7 @@ class Window(Adw.ApplicationWindow):
         self.int_key = None
         self.g_prompts = Adw.PreferencesGroup(
             title="Waiting for your approval",
-            description="A resumed session asks before a risky step. Answer here, on the phone or in Telegram.")
+            description="A session asks before it goes on. Answer here, on the phone or in Telegram.")
         self.g_prompts.set_visible(False)
         self.prompt_rows: list = []
         self.prompt_key = None
@@ -875,6 +876,11 @@ class Window(Adw.ApplicationWindow):
         self.r_pair.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         self.r_pair.connect("activated", lambda *_: self.pair_dialog())
         self.g_phone.add(self.r_pair)
+        self.sw_control = Adw.SwitchRow(title=remote.TITLE, subtitle=remote.HELP)
+        self.sw_control.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
+        self.sw_control.connect("notify::active", lambda sw, _p: self.updating or self.act(
+            self.ctl.phone_control, sw.get_active(), intent={"control": sw.get_active()}))
+        self.g_phone.add(self.sw_control)
         self.dev_rows: list = []
         self.dev_key = None
         return self.g_phone
@@ -886,8 +892,10 @@ class Window(Adw.ApplicationWindow):
         self.updating = True
         try:
             self.sw_phone.set_active(d["enabled"])
+            self.sw_control.set_active(self.intent.get("control", d["control"]["on"]))
         finally:
             self.updating = False
+        self.sw_control.set_subtitle(remote.MISSING if d["control"]["on"] and not d["control"]["ready"] else remote.HELP)
         self.sw_phone.set_subtitle(
             (f"Running · port {d['port']} · {', '.join(d['addresses'])}" if d["running"] else
              "On, but the service is not running") if d["enabled"] else "Off: nothing listens for the phone")
@@ -1079,7 +1087,7 @@ class Window(Adw.ApplicationWindow):
         if want and not self.tray:
             try:
                 from .tray import Tray
-                self.tray = Tray(self.front, self.tray_pick, self._tray_shown)
+                self.tray = Tray(self.front, self.tray_pick, self._tray_shown, self.tray_opened)
             except Exception as e:                  # no session bus, no pycairo: a window like any other
                 print(f"no icon beside the clock: {e}", file=sys.stderr)
         elif not want and self.tray:
@@ -1089,7 +1097,11 @@ class Window(Adw.ApplicationWindow):
 
     def render_tray(self):
         if self.tray:
-            self.tray.set(*tray_menu(self.snap, bool(self.intent.get("lock"))))
+            self.tray.set(*traymenu.menu(self.snap, self.ctl.cfg, bool(self.intent.get("lock"))))
+
+    def tray_opened(self):
+        if time.time() - self.last_poll > 3:        # what it shows may be as old as POLL_HIDDEN
+            self.poll_now()
 
     def _tray_shown(self, on: bool):
         if not on and not self.get_visible():       # nothing left to click on: do not become invisible
@@ -1097,18 +1109,6 @@ class Window(Adw.ApplicationWindow):
 
     def front(self):
         self.present()
-
-    def tray_pick(self, key: str):
-        if key == "connect":
-            if self.snap and not self.snap.profile:  # it asks which profile: that needs the window
-                self.front()
-            self.connect_now()
-        elif key == "freeze":
-            self.toggle_freeze()
-        elif key == "open":
-            self.front()
-        elif key == "quit":
-            self.leave()
 
     def leave(self):
         self.leaving = True
@@ -1742,6 +1742,7 @@ class Window(Adw.ApplicationWindow):
                         self.intent.pop(k, None)
                 if not r.get("cancelled"):
                     self.toast(("✓ " if r["ok"] else "✗ ") + r["msg"], 5 if r["ok"] else 9)
+                    self.tray_result(r["ok"], r["msg"], self.get_visible())
                 if self.session_ops.pop(oid, None):
                     self.session_key = None
                 changed = True
@@ -1750,6 +1751,7 @@ class Window(Adw.ApplicationWindow):
             self.ctl.cfg = config.load()                 # the action may have changed settings
             self.ctl.throne.cfg = self.ctl.cfg
             self.fo_key = None
+            self.phone_at = 0
             self.poll_now()
         if not self.pending and not b:
             self.banner.set_revealed(False)
@@ -1878,6 +1880,15 @@ class Window(Adw.ApplicationWindow):
             dlg.present(self)
 
         ProfileDialog(self.ctl, cur, picked).present(self)
+
+    def confirm_off(self):
+        dlg = Adw.AlertDialog(heading="Turn the lock off?", body="Claude is no longer kept on its profile, and nothing blocks "
+                              "a direct connection.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("off", "Turn off")
+        dlg.set_response_appearance("off", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "off" and self.act(self.ctl.lock_off, intent={"lock": False}))
+        dlg.present(self)
 
     def confirm_kill(self):
         n = len(self.snap.sessions) if self.snap else 0

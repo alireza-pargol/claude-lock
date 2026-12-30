@@ -527,7 +527,8 @@ class _ConnectionCheckState extends State<ConnectionCheck> {
               title: Text('What to look at'),
               subtitle: Text('1. The computer is on, and Claude Lock → Phone → Phone access is on.\n'
                   '2. The phone is on the same network, or Tailscale runs on both.\n'
-                  '3. A VPN on this phone lets local addresses pass: in Throne, Route → Bypass LAN.'),
+                  '3. A VPN on this phone lets local addresses pass. Throne: Settings → TUN / VPN → Bypass private ranges on. '
+                  'If Android blocks connections without VPN, turn it off instead: Throne then passes them on itself.'),
             ),
         ],
       );

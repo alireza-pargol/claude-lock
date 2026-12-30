@@ -95,7 +95,10 @@ class Api {
     return l;
   }
 
-  Future<dynamic> get(String path) => _request('GET', path);
+  Future<dynamic> get(String path, {Duration timeout = const Duration(seconds: 20)}) => _request('GET', path, timeout: timeout);
+
+  /// Connections of its own to the same computer: a request that waits there must not be cut when another one fails.
+  Api fork() => Api(computer);
 
   /// {"message": …} and, for a few actions, more.
   Future<Map> action(String name, [Map<String, dynamic> body = const {}]) async =>
@@ -106,7 +109,7 @@ class Api {
     final c = _newClient();
     final t0 = DateTime.now();
     try {
-      final req = await c.getUrl(Uri.https('$host:${computer.port}', '/v1/ping')).timeout(const Duration(seconds: 6));
+      final req = await c.getUrl(uri(host, '/v1/ping')).timeout(const Duration(seconds: 6));
       final res = await req.close().timeout(const Duration(seconds: 6));
       await res.drain<void>();
       return Probe(host, ms: DateTime.now().difference(t0).inMilliseconds);
@@ -135,12 +138,18 @@ class Api {
     return true;
   }
 
+  /// [path] with its "?a=b": Uri.https would turn the question mark into a part of the path.
+  Uri uri(String host, String path) {
+    final p = Uri.parse(path);
+    return Uri(scheme: 'https', host: host, port: computer.port, path: p.path, query: p.hasQuery ? p.query : null);
+  }
+
   Future<dynamic> _request(String method, String path,
       {Map<String, dynamic>? body, Duration timeout = const Duration(seconds: 20)}) async {
     Object? lastErr;
     for (final host in _order) {
       try {
-        final req = await _client.openUrl(method, Uri.https('$host:${computer.port}', path));
+        final req = await _client.openUrl(method, uri(host, path));
         req.headers.set('Authorization', 'Bearer ${computer.token}');
         if (body != null) {
           final bytes = utf8.encode(jsonEncode(body));
@@ -184,7 +193,7 @@ class Api {
     final where = '${computer.name} (${computer.hosts.join(', ')})';
     if (s.contains('no route') || s.contains('unreachable')) {
       return 'No route to $where. If a VPN (Throne) is on, let it bypass local addresses: '
-          'Throne → Route → "Bypass LAN" / private IPs direct.';
+          'Settings → TUN / VPN → Bypass private ranges (off if Android blocks connections without VPN).';
     }
     if (s.contains('refused')) {
       return '$where refused the connection: is Phone access on in Claude Lock on the computer?';
