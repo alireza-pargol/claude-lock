@@ -485,7 +485,7 @@ app.exec()
     ok(winadmin.all_but("172.19.0.1") == ["0.0.0.0-172.19.0.0", "172.19.0.2-255.255.255.255"], "every address but one")
     card = next(a.address for addrs in psutil.net_if_addrs().values() for a in addrs if a.family == 2 and not a.address.startswith("127."))
     ok(winadmin.may_pass("172.19.0.1") and not any(map(winadmin.may_pass, (card, "127.0.0.1", "8.8.8.8", "0.0.0.0/0", "x"))),
-       "only a tunnel's address can be let through, never a network card's", card)
+       "only a tunnel's address can be let through, never a network card's")
 
     print("which programs are Claude Code")
     H = str(Path.home())
@@ -1130,12 +1130,13 @@ def desktop_app():
     c.phone_pair = lambda name: {"uri": "claudelock://x", "hosts": ["1.2.3.4"], "port": 8743}
     core.Controller.phone_pair = lambda self, name: c.phone_pair(name)
     tails = [gui_win.tailnet.read(False, {}, {}, {}, True, None, None), gui_win.tailnet.read(
-        True, {"BackendState": "Running", "Self": {"TailscaleIPs": ["100.1.1.1"]}, "Peer": {"k": {"OS": "android"}}}, {}, {}, True, None, None)]
+        True, {"BackendState": "Running", "Self": {"TailscaleIPs": ["100.1.1.1"], "ExitNodeOption": True}, "Peer": {"k": {"OS": "android"}}},
+        {"AdvertiseRoutes": ["0.0.0.0/0"]}, {}, True, True, True)]
     w.ctl.tailscale_status = lambda: {**tails[0], "busy": ""}
     td = gui_win.TailscaleDialog(w)
     td.show()
     ok(settle(lambda: td.go.isVisible() and td.go.text() == "Set up", 5), "Tailscale: what is missing, and one button")
-    ok(len(td.group.findChildren(gui_win.Row)) == 3 and not w.b_tail.isVisibleTo(w), "three steps on Windows: only reaching the computer")
+    ok(len(td.group.findChildren(gui_win.Row)) == 7 and not w.b_tail.isVisibleTo(w), "every step is listed")
     tails.pop(0)
     td.refresh()
     ok(settle(lambda: not td.go.isVisible() and "Ready" in td.info.text(), 5) and w.b_tail.text() == "ready", "the steps tick themselves off")

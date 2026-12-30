@@ -52,6 +52,7 @@ jobs:
           PYTHONUTF8: "1"
         run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_changes.py'
       - name: The kill-switch in the real firewall, with a real tunnel
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           PYTHONUTF8: "1"
