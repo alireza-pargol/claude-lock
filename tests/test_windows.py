@@ -1168,8 +1168,11 @@ def desktop_app():
     w.ctl.task_review = lambda tid: seen
     jd.refresh()
     ok(settle(lambda: any(b.text() == "to review" for b in jd.line.findChildren(gui_win.Badge)), 5), "a finished task waits for a review")
-    tap(jd.line.findChildren(gui_win.Row)[0])
+    row = next(r for r in jd.line.findChildren(gui_win.Row) if r.title.text() == "Add a page")      # the old rows go a moment later
+    ok(settle(lambda: row.rect().contains(20, 20), 5), "its row is laid out")
+    tap(row)
     d = dialogs[-1]
+    ok(isinstance(d, gui_win.ReviewDialog), f"a click opens its review ({type(d).__name__})")
     ok("1 file changed, +3" in " ".join(x.text() for x in d.findChildren(gui_win.QLabel)) and not find(d, "Send back").isEnabled(), "what it did; sending back needs a word")
     find(d, "Accept and merge").click()
     ok(pressed("task_accept", "t2", "abc1234", "main"), "accepted: exactly what was looked at")
