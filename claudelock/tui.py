@@ -17,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Sparkline, Static, Switch
 from textual.widgets.option_list import Option
 
-from . import __version__, remote, sessions, system
+from . import __version__, remote, routes, sessions, system
 from .core import Controller, Snapshot, events
 from .system import OpError
 
@@ -414,6 +414,8 @@ class ClaudeLockTUI(App):
         Binding("c", "cancel", "Cancel action"),
         Binding("m", "phone", "Pair phone"),
         Binding("p", "profile", "Profile"),
+        Binding("b", "best", "Best route"),
+        Binding("B", "smart", "Smart route", show=False),
         Binding("s", "sync", "Sync"),
         Binding("t", "restart_throne", "Restart Throne"),
         Binding("k", "kill", "Kill sessions"),
@@ -771,6 +773,11 @@ class ClaudeLockTUI(App):
                 t.append(f"{x['name'][:34]:<34} ")
                 t.append(f"{100 * x['up']:6.2f}%", style=COLORS[l3])
                 t.append(f"  {(str(round(x['ms'])) + ' ms') if x['ms'] else '—':>8}  {x['checks']} checks", style="dim")
+        b = routes.brief(self.ctl.cfg)
+        t.append(f"\n\n {routes.TITLE}", style="bold")
+        t.append("  on" if b["on"] else "  off (B)", style="dim")
+        if x := b["suggest"]:
+            t.append(f"\n  {x['drops']} drops within an hour. Better: {x['name']} (b)", style=COLORS["warn"])
         self.call_from_thread(body.update, t)
 
     # ---------- actions ----------
@@ -1087,6 +1094,18 @@ class ClaudeLockTUI(App):
             self.push_screen(Confirm(f"Switch Claude to {p.name}?", body, "Switch"),
                              lambda yes: yes and self.run_op(self.ctl.set_profile, pid, sudo=self.snap.rule))
         self.push_screen(ProfilePicker(self.ctl, cur), picked)
+
+    def action_best(self) -> None:
+        if not self.snap or not self.snap.rule:
+            return self.notify("The lock is off")
+        self.push_screen(Confirm("Go to the healthiest profile?", "All profiles are measured first. If another one is better, Throne restarts for a few "
+                                 "seconds; the watchdog holds fire meanwhile.", "Go"), lambda yes: yes and self.run_op(self.ctl.route_best))
+
+    def action_smart(self) -> None:
+        on = not self.ctl.cfg.smart_route
+        self.ctl.cfg.smart_route = on
+        self.run_op(self.ctl.set_option, sudo=False, kw={"smart_route": on})
+        self.notify(f"{routes.TITLE}: {'on' if on else 'off'}")
 
     def action_sync(self) -> None:
         self.run_op(self.ctl.sync)

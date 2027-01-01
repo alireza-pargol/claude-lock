@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import feed, files, projects, remote, sessions, system
+from . import feed, files, projects, remote, sessions, system, testruns
 from .config import STATE_DIR, Config
 from .system import OpError
 
@@ -37,6 +37,14 @@ _thread = threading.RLock()
 TITLE = "Projects and tasks"
 HELP = "Give Claude work in any project from the phone"
 WORDS = {"waiting": "in line", "running": "working", "asks": "asks you", "frozen": "frozen", "done": "done", "failed": "failed", "stopped": "stopped"}
+VERDICTS = {"open": "to review", "accepted": "accepted", "rejected": "rejected"}
+
+
+def badge(t: dict) -> tuple[str, str]:
+    """(word, colour) for a task of view(): once it is done, your judgement is what matters."""
+    if t.get("review") in VERDICTS and t["state"] == "done" or t.get("review") in ("accepted", "rejected"):
+        return VERDICTS[t["review"]], {"open": "blue", "accepted": "green"}.get(t["review"], "")
+    return WORDS[t["now"]], {"done": "green", "failed": "red", "asks": "red", "running": "amber", "frozen": "blue"}.get(t["now"], "")
 
 
 def summary(d: dict) -> str:
@@ -44,7 +52,9 @@ def summary(d: dict) -> str:
     if not d["on"]:
         return f"{HELP}. Needs “{remote.TITLE}”"
     run, wait = (sum(t["state"] == s for t in d["tasks"]) for s in ("running", "waiting"))
+    look = sum(t.get("review") == "open" for t in d["tasks"])
     return (f"{d['found']} project{'s' if d['found'] != 1 else ''} · " + (f"{run} running, {wait} in line" if run or wait else "no open task")
+            + (f" · {look} to review" if look else "")
             + (" · paused" if d["paused"] else ""))
 
 
@@ -195,7 +205,17 @@ def _outcome(t: dict) -> dict:
         return {}
     n = projects.git(t["copy"], "rev-list", "--count", f"{t['base']}..HEAD").stdout.strip()
     st = projects.git(t["copy"], "status", "--porcelain")
-    return {"commits": int(n) if n.isdigit() else 0, "loose": len(st.stdout.splitlines())}
+    return {"commits": int(n) if n.isdigit() else 0, "loose": len(st.stdout.splitlines()),
+            "head": projects.git(t["copy"], "rev-parse", "HEAD").stdout.strip()}
+
+
+def review(t: dict) -> str:
+    """"open" while a finished task waits for your judgement, then "accepted" or "rejected"; "" when there is nothing to judge."""
+    if t["state"] not in OVER:
+        return ""
+    if t.get("review"):
+        return t["review"]
+    return "open" if t.get("copy") and (t.get("commits") or t.get("loose")) else ""
 
 
 def recount(copy: str) -> None:
@@ -208,14 +228,15 @@ def recount(copy: str) -> None:
 
 
 # ---------- following ----------
-def _end(path: Path | None) -> tuple[str, str]:
-    """How a conversation stands: ("done" | "stopped" | "error" | "", the last words)."""
+def _end(path: Path | None, after: int = 0) -> tuple[str, str]:
+    """How a conversation stands: ("done" | "stopped" | "error" | "", the last words). after: what was said before that
+    byte does not count."""
     if not path:
         return "", ""
     last = None
     try:
         with path.open("rb") as f:
-            f.seek(max(0, path.stat().st_size - 400_000))
+            f.seek(max(after, path.stat().st_size - 400_000))
             for ln in f:
                 try:
                     d = json.loads(ln)
@@ -238,6 +259,12 @@ def _end(path: Path | None) -> tuple[str, str]:
 
 def _finish(t: dict, state: str, note: str) -> None:
     t.update(state=state, note=note, ended=time.time(), **_outcome(t))
+    t.pop("after", None)
+    if state == "done":
+        t["review"] = "open"
+    if t.get("session"):
+        run = testruns.last(sessions.transcript_path(t["session"], t.get("cwd") or t["folder"]))
+        t["tests"] = {k: run[k] for k in ("state", "stale")} if run else None
 
 
 def _follow(t: dict, x: dict | None, back: set) -> bool:
@@ -250,7 +277,7 @@ def _follow(t: dict, x: dict | None, back: set) -> bool:
             return False
         if sessions.is_frozen(x["pid"]) or now - x["since"] < 3 or remote._queued(sid):
             return False
-        how, words = _end(sessions.transcript_path(sid, x["cwd"] or t["cwd"]))
+        how, words = _end(sessions.transcript_path(sid, x["cwd"] or t["cwd"]), t.get("after", 0))
         if how == "done":
             _finish(t, "done", words)
         elif how == "error":
@@ -268,7 +295,7 @@ def _follow(t: dict, x: dict | None, back: set) -> bool:
         return False
     if now - t.setdefault("gone", now) < 8:
         return False
-    how, words = _end(sessions.transcript_path(sid, t["cwd"]))
+    how, words = _end(sessions.transcript_path(sid, t["cwd"]), t.get("after", 0))
     if how == "done":
         _finish(t, "done", words)
     else:
@@ -367,7 +394,8 @@ def view(cfg: Config) -> dict:
         if now == "running" and x:
             now = "frozen" if sessions.is_frozen(x["pid"]) else "asks" if t["session"] in asking or x["status"] == "waiting" else now
         res.append({**{k: t.get(k) for k in ("id", "folder", "name", "text", "title", "own", "plan", "state", "note", "created", "started",
-                                             "ended", "session", "branch", "commits", "loose")},
+                                             "ended", "session", "branch", "commits", "loose", "head", "tests", "rounds")},
+                    "review": review(t), "into": (t.get("merged") or {}).get("into", ""),
                     "now": now, "open": bool(x), "copy": bool(t.get("copy")), "why": _why(t, d, cfg) if now == "waiting" else ""})
     over = sorted((t for t in res if t["state"] in OVER), key=lambda t: -(t["ended"] or 0))
     rank = {"asks": 0, "frozen": 1, "running": 1, "waiting": 2}
@@ -379,7 +407,7 @@ def brief(cfg: Config) -> dict:
     """How many run and wait: cheap, for every status."""
     d = _read()
     n = lambda s: sum(t["state"] == s for t in d["tasks"])     # noqa: E731
-    return {"running": n("running"), "waiting": n("waiting"), "paused": d["paused"]}
+    return {"running": n("running"), "waiting": n("waiting"), "paused": d["paused"], "review": sum(review(t) == "open" for t in d["tasks"])}
 
 
 # ---------- changing ----------
@@ -454,7 +482,8 @@ def clear(tid: str) -> str:
         if r.returncode != 0:
             raise OpError(f"git kept the copy: {(r.stderr.strip().splitlines() or ['failed'])[-1]}")
         ahead = projects.git(t["root"], "rev-list", "--count", f"{t['base']}..{t['branch']}").stdout.strip()
-        if ahead == "0":                               # nothing in it that is not in the project
+        # nothing in it that is not in the project
+        if ahead == "0" or projects.git(t["root"], "merge-base", "--is-ancestor", t["branch"], "HEAD").returncode == 0:
             projects.git(t["root"], "branch", "-D", t["branch"])
         else:
             msg = f"Removed. Its work is on the branch {t['branch']}"

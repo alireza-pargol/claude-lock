@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import __version__, changes, config, files, projects, prompts, remote, system, tasks, usage
+from . import __version__, changes, config, files, projects, prompts, remote, review, routes, system, tasks, usage
 from .config import CONFIG_DIR, RULES
 from .system import OpError
 
@@ -246,6 +246,10 @@ def make_handler(ctl, fails: _Fails):
         "task-first": session(lambda a: tasks.first(text(a, "id"))),
         "task-again": session(lambda a: tasks.again(text(a, "id"), ctl.cfg)),
         "task-clear": session(lambda a: tasks.clear(text(a, "id"))),
+        "task-accept": session(lambda a: review.accept(text(a, "id"), text(a, "head", False), text(a, "into", False), ctl.cfg)),
+        "task-reject": session(lambda a: review.reject(text(a, "id"))),
+        "task-reopen": session(lambda a: review.reopen(text(a, "id"))),
+        "task-back": session(lambda a: review.send_back(text(a, "id"), text(a, "text"), ctl.cfg, text(a, "nonce", False))),
         "tasks-pause": session(lambda a: tasks.pause(flag(a, "on"))),
         "tasks-stop": session(lambda a: tasks.stop_all()),
         "change-commit": session(lambda a: changes.commit(place(a), text(a, "message"), a.get("files"), ctl.cfg)),
@@ -257,6 +261,7 @@ def make_handler(ctl, fails: _Fails):
         "exit": lambda a: ctl.check_exit_msg(),
         "profile": lambda a: ctl.set_profile(int(a["id"])),
         "backups-auto": lambda a: ctl.backups_auto(),
+        "routes-measure": lambda a: ctl.route_measure(),
         "report": lambda a: ctl.send_report(),
         "sync": lambda a: ctl.sync(),
         "restart-throne": lambda a: ctl.restart_throne(),
@@ -358,6 +363,8 @@ def make_handler(ctl, fails: _Fails):
                         "version": __version__, "platform": "windows" if system.WINDOWS else "linux",
                         "tasks": tasks.brief(ctl.cfg) if ctl.cfg.remote_sessions else None,
                         "changes": bool(ctl.cfg.remote_sessions),     # this version shows them, and keeps prompts
+                        "review": bool(ctl.cfg.remote_sessions),      # finished tasks can be judged
+                        "route": routes.brief(ctl.cfg),               # the smart route, and what it suggests
                         "dismiss": True,                              # takes sessions off the interrupted list
                         "files": bool(ctl.cfg.remote_sessions),       # and takes files with a message
                         "settings": {k: getattr(ctl.cfg, k) for k in OPTION_KEYS}})
@@ -391,6 +398,8 @@ def make_handler(ctl, fails: _Fails):
                 if u.path == "/v1/usage":
                     r = usage.report(int(q.get("days", ["7"])[0]))
                     return self._send(200, {**r, "projects": [{k: v for k, v in x.items() if k != "path"} for x in r["projects"][:20]]})
+                if u.path == "/v1/routes":
+                    return self._send(200, ctl.routes_status())
                 if u.path == "/v1/profiles":
                     cur = ctl.pinned_id()
                     return self._send(200, [{"id": p.id, "name": p.name, "group": p.group, "proto": p.proto,
@@ -408,8 +417,10 @@ def make_handler(ctl, fails: _Fails):
                         return self._send(200, remote.item(one("id"), max(0, int(one("at", "0"))), int(one("n", "0"))))
                     if u.path == "/v1/session/start":
                         return self._send(200, {"folders": remote.folders(), "past": remote.past()})
-                if u.path in ("/v1/projects", "/v1/project", "/v1/tasks"):
+                if u.path in ("/v1/projects", "/v1/project", "/v1/tasks", "/v1/review"):
                     remote.need(ctl.cfg)
+                    if u.path == "/v1/review":
+                        return self._send(200, review.view(q.get("id", [""])[0], ctl.cfg))
                     if u.path == "/v1/projects":
                         return self._send(200, {"projects": projects.found(ctl.cfg, "fresh" in q)})
                     if u.path == "/v1/project":
@@ -492,7 +503,7 @@ def make_handler(ctl, fails: _Fails):
 
 
 OPTION_KEYS = ("on_drop", "freeze_max", "auto_resume", "failover_profiles", "failover_after", "kill_switch",
-               "auto_connect", "daily_report", "daily_report_hour", "tasks_at_once")
+               "auto_connect", "smart_route", "daily_report", "daily_report_hour", "tasks_at_once")
 _OPTION_OK = {
     "on_drop": lambda v: v in ("freeze", "kill"),
     "freeze_max": lambda v: type(v) is int and 60 <= v <= 7200,
@@ -500,6 +511,7 @@ _OPTION_OK = {
     "failover_profiles": lambda v: isinstance(v, list) and all(type(x) is int for x in v),
     "failover_after": lambda v: type(v) is int and 10 <= v <= 3600,
     "auto_connect": lambda v: type(v) is bool,
+    "smart_route": lambda v: type(v) is bool,
     "daily_report": lambda v: type(v) is bool,
     "daily_report_hour": lambda v: type(v) is int and 0 <= v <= 23,
     "tasks_at_once": lambda v: type(v) is int and 1 <= v <= 6,

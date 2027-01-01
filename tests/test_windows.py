@@ -1108,6 +1108,8 @@ def desktop_app():
     ok(not ops and settle(lambda: ops, 3) and pressed("set_option", freeze_max=(c.cfg.freeze_max // 60 + 2) * 60), "minutes: several clicks, one save")
     w.sw_resume.sw.click()
     ok(pressed("set_option", auto_resume=not c.cfg.auto_resume), "Auto-resume")
+    w.sw_smart.sw.click()
+    ok(pressed("set_option", smart_route=not c.cfg.smart_route), "Smart route")
     w.sw_phone.sw.click()
     ok(pressed("phone_enable", True), "phone access")
     w.sw_tglisten.sw.click()
@@ -1151,7 +1153,7 @@ def desktop_app():
     ok(settle(lambda: not td.go.isVisible() and "Ready" in td.info.text(), 5) and w.b_tail.text() == "ready", "the steps tick themselves off")
     td.done(0)
     jobs = {"on": True, "paused": False, "at_once": 2, "found": 3, "dirs": ["C:\\code"], "tasks": [
-        {"id": "t1", "now": "running", "state": "running", "name": "shop", "title": "Fix it", "text": "x", "why": "", "note": "", "branch": None}]}
+        {"id": "t1", "now": "running", "state": "running", "name": "shop", "title": "Fix it", "text": "x", "why": "", "note": "", "branch": None, "review": ""}]}
     w.ctl.tasks_status = lambda: jobs
     jd = gui_win.TasksDialog(w)
     jd.show()
@@ -1160,6 +1162,23 @@ def desktop_app():
     jobs = {**jobs, "paused": True, "tasks": [], "dirs": []}
     jd.refresh()
     ok(settle(lambda: not jd.halt.isVisible() and jd.rest.text() == "Go on", 5), "paused, and nothing runs")
+    jobs = {**jobs, "paused": False, "tasks": [{"id": "t2", "now": "done", "state": "done", "name": "shop", "title": "Add a page", "text": "x", "why": "", "note": "Finished", "branch": "task/a", "review": "open"}]}
+    seen = {"id": "t2", "review": "open", "own": True, "head": "abc1234", "into": "main", "why": "", "undo": "", "tests": None, "commits": [{}],
+            "files": {"list": [{"path": "a", "add": 3, "del": 1}], "hidden": 0}}
+    w.ctl.task_review = lambda tid: seen
+    jd.refresh()
+    ok(settle(lambda: any(b.text() == "to review" for b in jd.line.findChildren(gui_win.Badge)), 5), "a finished task waits for a review")
+    tap(jd.line.findChildren(gui_win.Row)[0])
+    d = dialogs[-1]
+    ok("1 file changed, +3" in " ".join(x.text() for x in d.findChildren(gui_win.QLabel)) and not find(d, "Send back").isEnabled(), "what it did; sending back needs a word")
+    find(d, "Accept and merge").click()
+    ok(pressed("task_accept", "t2", "abc1234", "main"), "accepted: exactly what was looked at")
+    d = gui_win.ReviewDialog(w, jobs["tasks"][0], seen)
+    d.findChildren(gui_win.QLineEdit)[0].setText("Shorter")
+    find(d, "Send back").click()
+    ok(pressed("task_back", "t2", "Shorter"), "sent back with what should be different")
+    d = gui_win.ReviewDialog(w, jobs["tasks"][0], {**seen, "review": "accepted", "undo": "It is pushed already"})
+    ok(not find(d, "Take it back").isEnabled(), "a pushed one cannot be taken back here")
     jd.done(0)
     pd = gui_win.PairDialog(w)
     pd.show()

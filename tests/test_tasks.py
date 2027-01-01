@@ -1,5 +1,6 @@
 """Projects and tasks from the phone: real git, the real phone API, a pretend Claude. Everything lives in a folder of
 its own. Linux and Windows. Run: python tests/test_tasks.py"""
+import atexit
 import http.client
 import json
 import os
@@ -21,7 +22,7 @@ for s in (sys.stdout, sys.stderr):
 (TMP / "claude/sessions").mkdir(parents=True)
 (TMP / "gitconfig").write_text("[user]\nname = T\nemail = t@example.org\n[init]\ndefaultBranch = main\n")
 
-from claudelock import api, config, core, projects, remote, sessions, system, tasks  # noqa: E402
+from claudelock import api, config, core, projects, remote, sessions, system, tasks, testruns  # noqa: E402
 
 failed = []
 
@@ -66,6 +67,7 @@ EMPTY = repo(TMP / "empty", commit=False)
 
 # ---------- a pretend Claude ----------
 procs, launched, frozen, refuse = {}, [], set(), []
+atexit.register(lambda: [p.kill() for p in procs.values()])      # also when a test breaks off
 system.claude_pids = lambda: [p.pid for p in procs.values() if p.poll() is None]
 sessions.is_frozen = lambda pid: pid in frozen
 sessions._screens = lambda: []
@@ -167,7 +169,7 @@ up["says"] = ""
 look()
 A = task(a["id"])
 ok(A["now"] == "running" and launched[0][1][-1] == "Fix the cart\nand the tests" and launched[0][2] == str(SHOP), "with it, it starts by itself in its folder", (A, launched))
-ok(call("GET", "/v1/status")[1]["tasks"] == {"running": 1, "waiting": 0, "paused": False}, "the status counts it")
+ok(call("GET", "/v1/status")[1]["tasks"] == {"running": 1, "waiting": 0, "paused": False, "review": 0}, "the status counts it")
 
 print("in line")
 b = act("task-new", folder=str(SHOP), text="-- second in the same folder")[1]
@@ -272,6 +274,149 @@ ok(code == 200 and git(SHOP, "branch", "--list", F["branch"]) == "", "a copy wit
 for bad in ("../x", "task-0000000000", 5):
     ok(act("task-cancel", id=bad)[0] in (400, 409), f"no such task: {bad}")
 
+print("what the tests said")
+T = TMP / "runs.jsonl"
+
+
+def runs(*steps):
+    """("run", command, error, output) and ("edit",)"""
+    l = []
+    for i, x in enumerate(steps):
+        use = {"type": "tool_use", "id": f"u{i}", "name": "Bash" if x[0] == "run" else "Edit", "input": {"command": x[1]} if x[0] == "run" else {"file_path": "a"}}
+        l.append({"type": "assistant", "message": {"content": [use]}})
+        if x[0] == "run" and len(x) > 2:
+            l.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"u{i}", "is_error": x[2], "content": x[3]}]}})
+    T.write_text("".join(json.dumps(x) + "\n" for x in l), encoding="utf-8")
+    return testruns.last(T)
+
+
+yes = ["pytest -q", "cd web && npm test", "python -m pytest tests", "python tests/test_x.py", "CI=1 npx jest", "flutter test --no-pub -j 3", "./gradlew :app:testDebugUnitTest --offline",
+       "cargo test", "go test ./...", "timeout 60 .venv/bin/pytest", "uv run pytest", "make test", "dotnet test", "python manage.py test", "pnpm run test:unit"]
+no = ["git commit -m 'pytest passes'", "pip install pytest", "grep -r pytest .", "cat tests/test_x.py", "ls tests", "echo \"npm test\"", "cat <<'E' > x\npytest\nE", "git log --grep=test", "npm run testimonials"]
+ok(all(map(testruns.is_test, yes)), "these run tests", [c for c in yes if not testruns.is_test(c)])
+ok(not any(map(testruns.is_test, no)), "these do not", [c for c in no if testruns.is_test(c)])
+ok(runs(("run", "ls", False, "x")) is None, "no run is no result")
+r = runs(("run", "pytest -q", True, "1 failed"), ("edit",), ("run", "pytest -q", False, "3 passed"))
+ok(r == {"state": "ok", "command": "pytest -q", "output": "3 passed", "stale": False}, "the last one counts", r)
+ok(runs(("run", "pytest", False, "ok"), ("edit",))["stale"], "and it says when files were edited after it")
+ok(runs(("run", "pytest 2>&1", True, "1 failed"))["state"] == "failed", "failed")
+ok({runs(("run", c, False, "FAILED"))["state"] for c in ("pytest | tail -5", "pytest; echo done", "pytest || true", "pytest &")} == {"unclear"}, "a command that hides how they ended is not called passed")
+
+print("judging a task")
+get = lambda tid: call("GET", f"/v1/review?id={tid}")  # noqa: E731
+
+
+def finished(text, files, own=True, folder=SHOP, commit=True):
+    """A task that wrote these files, and is done."""
+    tid = act("task-new", folder=str(folder), text=text, own=own)[1]["id"]
+    look()
+    t = task(tid)
+    where = Path(launched[-1][2])
+    for name, words in files.items():
+        (where / name).write_text(words)
+    if commit and files:
+        git(where, "add", "."), git(where, "commit", "-qm", f"Did: {text}")
+    says(t["session"], "assistant", "Finished.")
+    note(t["session"], "idle")
+    look()
+    return tid, where
+
+
+def judged(tid, name="task-accept", **more):
+    d = get(tid)[1]
+    return act(name, id=tid, **{"head": d.get("head", ""), "into": d.get("into", ""), **more})
+
+
+git(SHOP, "add", "."), git(SHOP, "commit", "-qm", "All of it")
+tid, where = finished("Add a page", {"page.txt": "one\ntwo\n"})
+n = call("GET", "/v1/status")[1]
+ok(n["review"] is True and n["tasks"]["review"] >= 1 and task(tid)["review"] == "open", "a finished task waits for you", n["tasks"])
+code, d = get(tid)
+ok(code == 200 and d["into"] == "main" and d["why"] == "" and [(f["path"], f["add"]) for f in d["files"]["list"]] == [("page.txt", 2)] and len(d["commits"]) == 1, "what it did, and where it would go", d)
+code, f = call("GET", f"/v1/change?task={tid}&commit=all&path=page.txt")
+ok(code == 200 and f["hunks"][0]["lines"] == ["+one", "+two"], "file by file, over all its commits", f)
+ok(act("task-accept", id=tid, head="0" * 40, into="main")[0] == 409 and judged(tid, into="other")[0] == 409, "only what was looked at is merged")
+(SHOP / "mine.txt").write_text("not committed")
+before = git(SHOP, "rev-parse", "HEAD")
+code, r = judged(tid)
+ok(code == 200 and (SHOP / "page.txt").exists() and git(SHOP, "log", "-1", "--format=%s") == "Add a page" and git(SHOP, "show", "-s", "--format=%an", "HEAD") == "T", "accepted: merged, in your name", r)
+ok((SHOP / "mine.txt").read_text() == "not committed" and task(tid)["review"] == "accepted" and task(tid)["into"] == "main", "your own open work is not touched", task(tid))
+ok(judged(tid)[0] == 409 and get(tid)[1]["undo"] == "" and len(get(tid)[1]["files"]["list"]) == 1, "once; and it still shows what it was", get(tid))
+code, r = act("task-reopen", id=tid)
+ok(code == 200 and git(SHOP, "rev-parse", "HEAD") == before and not (SHOP / "page.txt").exists() and (SHOP / "mine.txt").exists() and task(tid)["review"] == "open", "taken back completely", r)
+judged(tid)
+(SHOP / "later.txt").write_text("x")
+git(SHOP, "add", "later.txt"), git(SHOP, "commit", "-qm", "Later")
+code, r = act("task-reopen", id=tid)
+ok(code == 409 and "git revert" in r["message"] and (SHOP / "page.txt").exists(), "not any more once something was committed on top", r)
+branch = task(tid)["branch"]
+ok(act("task-clear", id=tid)[0] == 200 and git(SHOP, "branch", "--list", branch) == "", "removing an accepted one leaves no branch behind")
+
+tid, where = finished("Change a", {"a.txt": "theirs\n"})
+(SHOP / "a.txt").write_text("mine\n")
+code, r = judged(tid)
+ok(code == 409 and "not committed" in r["message"] and "a.txt" in r["message"] and (SHOP / "a.txt").read_text() == "mine\n" and not (SHOP / ".git/MERGE_HEAD").exists(), "the same file is open in the project: refused, nothing changed", r)
+git(SHOP, "commit", "-qam", "Mine")
+before = git(SHOP, "rev-parse", "HEAD")
+code, d = get(tid)
+ok("a.txt" in d["why"] and "Send it back" in d["why"] and judged(tid)[0] == 409 and git(SHOP, "rev-parse", "HEAD") == before and (SHOP / "a.txt").read_text() == "mine\n", "a conflict is known before, and no file is touched", d["why"])
+
+code, r = act("task-back", id=tid, text=" ")
+ok(code == 409, "back without a word is no use")
+sent = []
+real_send, remote.send = remote.send, lambda sid, text, nonce="", **k: (sent.append(text), note(sid, "idle", 30))[0]
+code, r = act("task-back", id=tid, text="Bring it together with main", nonce="back0001")
+ok(code == 200 and sent == ["Bring it together with main"] and task(tid)["now"] == "running" and task(tid)["review"] == "" and task(tid)["rounds"] == 1, "sent back: the same session goes on", (r, task(tid)))
+ok(act("task-back", id=tid, text="Bring it together with main", nonce="back0001")[0] == 200 and len(sent) == 1, "the same words twice count once")
+look()
+ok(task(tid)["now"] == "running", "the answer from before is no answer to this")
+git(where, "merge", "-q", "-X", "ours", "-m", "Together", "main")
+says(task(tid)["session"], "user", sent[0]), says(task(tid)["session"], "assistant", "Together now.")
+note(task(tid)["session"], "idle")
+look()
+ok(task(tid)["now"] == "done" and "Together now" in task(tid)["note"] and task(tid)["review"] == "open", "done again, with the new answer", task(tid))
+d = get(tid)[1]
+ok(d["why"] == "" and [f["path"] for f in d["files"]["list"]] == ["a.txt"], "what came from the project meanwhile is not shown as its work", d)
+ok(judged(tid)[0] == 200 and (SHOP / "a.txt").read_text() == "theirs\n", "and now it fits")
+
+sid = task(tid)["session"]
+procs[sid].kill(), procs[sid].wait()
+code, r = act("task-back", id=tid, text="-- and one more")
+ok(code == 200 and launched[-1][0] == sid and launched[-1][1][:2] == ["--resume", sid] and "--append-system-prompt" in launched[-1][1] and launched[-1][1][-2:] == ["--", "-- and one more"]
+   and launched[-1][2] == str(where), "a closed session is opened again, in its copy", launched[-1])
+says(sid, "assistant", "More.")
+note(sid, "idle")
+look()
+refuse.append("The claude command was not found")
+procs[sid].kill(), procs[sid].wait()
+ok(act("task-back", id=tid, text="again")[0] == 409 and task(tid)["now"] == "done" and "More" in task(tid)["note"], "when that fails it is as it was", task(tid))
+refuse.clear()
+up["says"] = "Waits until the route is back"
+ok(act("task-back", id=tid, text="again")[0] == 409, "nothing goes out without a route")
+up["says"] = ""
+
+tid, where = finished("Not good", {"bad.txt": "x"}, commit=False)
+code, d = get(tid)
+ok("not committed" in d["why"] and judged(tid)[0] == 409, "work that is not committed is not forgotten in a merge", d["why"])
+git(where, "add", "."), git(where, "commit", "-qm", "Now")
+code, r = act("task-reject", id=tid)
+ok(code == 200 and task(tid)["review"] == "rejected" and (where / "bad.txt").exists() and task(tid)["branch"] in r["message"], "rejected: its work stays where it is", r)
+ok(act("task-reopen", id=tid)[0] == 200 and task(tid)["review"] == "open", "and it can be looked at again")
+hook = SHOP / ".git/hooks/commit-msg"
+hook.write_text("#!/bin/sh\necho 'No such ticket' >&2\nexit 1\n")
+hook.chmod(0o755)
+before = git(SHOP, "rev-parse", "HEAD")
+code, r = judged(tid)
+ok(code == 409 and "No such ticket" in r["message"] and git(SHOP, "rev-parse", "HEAD") == before and not (SHOP / ".git/MERGE_HEAD").exists() and not (SHOP / "bad.txt").exists(), "a hook that says no: the project is as it was", r)
+hook.unlink()
+git(SHOP, "merge", "-q", "--no-edit", task(tid)["branch"])
+ok("already" in judged(tid)[1]["message"], "merged by hand before: that is enough")
+
+tid, _ = finished("In place", {}, own=False, folder=CODE)
+d = get(tid)[1]
+ok(d["own"] is False and d["files"] is None and act("task-accept", id=tid)[0] == 200 and task(tid)["review"] == "accepted", "a task without a copy is accepted by ticking it off", d)
+remote.send = real_send
+
 print("many hands")
 ts = [threading.Thread(target=lambda i=i: tasks.add(str(PLAIN), f"n{i}", ctl.cfg)) for i in range(12)]
 [t.start() for t in ts], [t.join() for t in ts]
@@ -280,8 +425,8 @@ tasks.FILE.write_text("{ broken")
 ok(view()["tasks"] == [], "a broken file is an empty line, not a crash")
 ctl.cfg.remote_sessions = False
 config.save(ctl.cfg)
-ok({call("GET", p)[0] for p in ("/v1/projects", "/v1/project?path=x", "/v1/tasks")} | {act(n, id="x", folder="x", text="x", on=True)[0] for n in
-   ("task-new", "task-cancel", "task-first", "task-again", "task-clear", "tasks-pause", "tasks-stop")} == {409}, "with session control off, nothing of this works")
+ok({call("GET", p)[0] for p in ("/v1/projects", "/v1/project?path=x", "/v1/tasks", "/v1/review?id=x")} | {act(n, id="x", folder="x", text="x", on=True)[0] for n in
+   ("task-new", "task-cancel", "task-first", "task-again", "task-clear", "task-accept", "task-reject", "task-reopen", "task-back", "tasks-pause", "tasks-stop")} == {409}, "with session control off, nothing of this works")
 
 for p in procs.values():
     p.kill()

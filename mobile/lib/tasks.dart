@@ -12,6 +12,7 @@ import 'guard.dart';
 import 'markdown.dart';
 import 'model.dart';
 import 'prompts.dart';
+import 'review.dart';
 import 'session.dart';
 import 'widgets.dart';
 
@@ -25,6 +26,16 @@ const _states = {
   'stopped': ('stopped', Color(0xFF77767B), Icons.stop_circle_outlined),
 };
 
+const _verdicts = {
+  'open': ('to review', Color(0xFF3584E4), Icons.rate_review_outlined),
+  'accepted': ('accepted', Color(0xFF26A269), Icons.task_alt_rounded),
+  'rejected': ('rejected', Color(0xFF77767B), Icons.do_not_disturb_on_outlined),
+};
+
+/// Once it is done, your judgement is what matters.
+(String, Color, IconData) _look(Map t) =>
+    (t['now'] == 'done' || t['review'] != 'open' ? _verdicts[t['review']] : null) ?? _states[t['now']] ?? ('?', const Color(0xFF77767B), Icons.help_outline_rounded);
+
 bool taskOver(Map t) => const ['done', 'failed', 'stopped'].contains(t['now']);
 
 String _line(Map t) {
@@ -33,12 +44,13 @@ String _line(Map t) {
 }
 
 class TaskRow extends StatelessWidget {
-  const TaskRow(this.m, this.task, {super.key});
+  const TaskRow(this.m, this.task, {super.key, this.queue = const []});
   final ComputerModel m;
   final Map task;
+  final List<ComputerModel> queue;
   @override
   Widget build(BuildContext context) {
-    final (word, color, icon) = _states[task['now']] ?? ('?', const Color(0xFF77767B), Icons.help_outline_rounded);
+    final (word, color, icon) = _look(task);
     return ListTile(
       key: ValueKey('${task['id']}'),
       leading: Icon(icon, color: color),
@@ -47,7 +59,7 @@ class TaskRow extends StatelessWidget {
       trailing: Pill(word, color: color),
       onTap: () async {
         if (await Guard.instance.pass(context) && context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(m, '${task['id']}')));
+          Navigator.push(context, MaterialPageRoute(builder: (_) => TaskScreen(m, '${task['id']}', queue: queue.isEmpty ? [m] : queue)));
         }
       },
     );
@@ -69,11 +81,16 @@ class _TaskSectionState extends State<TaskSection> {
   Widget build(BuildContext context) {
     final m = widget.m, l = m.tasks, idle = m.busy == null;
     if (l.isEmpty) return const SizedBox();
-    final open = l.where((t) => !taskOver(t)).toList(), over = l.where(taskOver).toList();
+    final open = l.where((t) => !taskOver(t)).toList(), look = l.where((t) => m.reviews && toReview(t)).toList();
+    final over = l.where((t) => taskOver(t) && !look.contains(t)).toList();
     final paused = m.taskLine['paused'] == true, running = open.where((t) => t['now'] != 'waiting').length;
     return Section(
       title: 'Tasks',
-      subtitle: open.isEmpty ? 'Nothing left to do' : '$running running, ${open.length - running} in line${paused ? ' · paused' : ''}',
+      subtitle: [
+        if (look.isNotEmpty) '${look.length} to review',
+        if (open.isNotEmpty) '$running running, ${open.length - running} in line' else if (look.isEmpty) 'Nothing left to do',
+        if (open.isNotEmpty && paused) 'paused',
+      ].join(' · '),
       trailing: open.isEmpty && !paused
           ? null
           : Row(mainAxisSize: MainAxisSize.min, children: [
@@ -96,6 +113,7 @@ class _TaskSectionState extends State<TaskSection> {
                 ),
             ]),
       children: [
+        for (final t in look) TaskRow(m, t),
         for (final t in open) TaskRow(m, t),
         for (final t in all ? over : over.take(3)) TaskRow(m, t),
         if (over.length > 3)
@@ -112,9 +130,10 @@ class _TaskSectionState extends State<TaskSection> {
 }
 
 class TaskScreen extends StatefulWidget {
-  const TaskScreen(this.m, this.id, {super.key});
+  const TaskScreen(this.m, this.id, {super.key, this.queue = const []});
   final ComputerModel m;
   final String id;
+  final List<ComputerModel> queue; // after this one, what waits for a review on these
   @override
   State<TaskScreen> createState() => _TaskScreenState();
 }
@@ -127,6 +146,15 @@ class _TaskScreenState extends State<TaskScreen> {
     if (r != null && leave && mounted) Navigator.pop(context);
   }
 
+  VoidCallback? _next() {
+    for (final m in widget.queue.where((m) => m.reviews)) {
+      for (final t in m.tasks.where((t) => toReview(t) && (m != widget.m || t['id'] != widget.id))) {
+        return () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TaskScreen(m, '${t['id']}', queue: widget.queue)));
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: widget.m,
@@ -134,7 +162,7 @@ class _TaskScreenState extends State<TaskScreen> {
           final m = widget.m, t = last = m.tasks.where((t) => t['id'] == widget.id).firstOrNull ?? last;
           if (t == null) return Scaffold(appBar: AppBar(title: const Text('Task')), body: const Center(child: Text('That task is gone')));
           final now = '${t['now']}', over = taskOver(t), idle = m.busy == null;
-          final (word, color, icon) = _states[now] ?? ('?', const Color(0xFF77767B), Icons.help_outline_rounded);
+          final (word, color, icon) = _look(t);
           final note = '${t['note'] ?? ''}', why = '${t['why'] ?? ''}', session = '${t['session'] ?? ''}';
           final commits = (t['commits'] as int?) ?? 0, loose = (t['loose'] as int?) ?? 0;
           return Scaffold(
@@ -148,6 +176,7 @@ class _TaskScreenState extends State<TaskScreen> {
                   subtitle: Text([
                     if (m.several) 'on ${m.computer.name}',
                     if (why.isNotEmpty) why,
+                    if ((t['rounds'] as int? ?? 0) > 0) 'sent back ${t['rounds'] == 1 ? 'once' : '${t['rounds']} times'}',
                     if (t['ended'] != null) ago(t['ended'] as num?) else if (t['started'] != null) 'started ${ago(t['started'] as num?)}' else 'given ${ago(t['created'] as num?)}',
                   ].join(' · ')),
                 ),
@@ -163,6 +192,7 @@ class _TaskScreenState extends State<TaskScreen> {
                     child: SizedBox(width: double.infinity, child: now == 'done' ? Markdown(note) : SelectableText(note, textDirection: directionOf(note))),
                   ),
                 ]),
+              if (m.reviews && '${t['review'] ?? ''}'.isNotEmpty) ReviewSection(m, t, key: ValueKey('review-${widget.id}'), next: _next()),
               if ('${t['branch'] ?? ''}'.isNotEmpty)
                 Section(title: 'Its own copy', children: [
                   ListTile(

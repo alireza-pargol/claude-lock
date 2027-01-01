@@ -147,7 +147,8 @@ it, closing the window closes the app. *Protection → Icon beside the clock* tu
    at the prompt, and it carries on in the foreground when thawed. (`SIGSTOP` is only the fallback
    when that is not possible.)
 2. Meanwhile it **reconnects** the locked link if that is what dropped (`nmcli`), and, if you set
-   **backup profiles**, switches to the next one after `failover_after` seconds.
+   **backup profiles** or switched the **smart route** on, goes to another one after `failover_after` seconds
+   ([section 7](#7-kill-switch-exit-country-backup-profiles)).
 3. When 3 checks in a row pass again, it **thaws** the sessions: Claude retries its request and
    simply continues.
 4. If the route stays down longer than `freeze_max` (10 min by default), the sessions are
@@ -234,6 +235,24 @@ is fine, after `failover_after` seconds (`claude-lock failover --after 60`).
 
 *Suggest* (or `claude-lock failover auto`) fills the list from Throne's own last test: the fastest
 profiles on other servers, same country first, none that tested in a blocked country.
+
+**Smart route** (*When the route drops → Smart route*, `claude-lock route on`, or in the phone app; off at first): after a
+drop Claude goes straight to the healthiest profile instead of down a fixed list, and then on to the next best every 30
+seconds. While all is well it suggests: when the profile in use dropped twice or more within an hour and another one did
+clearly better, that one is named, with one button to switch. It never switches a working route by itself.
+
+What it knows, without touching Throne:
+
+- how each profile did while Claude used it, in the last two weeks, yesterday counting more than last week. Minutes in which
+  the computer had no network at all do not count against a profile.
+- whether its server answers now: every 5 minutes a short connection to each (24 at most), past the tunnel, over the network card
+  Throne uses. That a server answers is a good sign and no proof that the profile works, so the first counts for more.
+  Hysteria, TUIC and WireGuard (UDP) cannot be asked this way: they are *not measured*, and never called dead.
+
+With backup profiles set, it chooses among those only; without, among all that Claude used lately or that did well in Throne's own
+test. One that came out in a blocked country is never chosen, and another country only when those of this one did worse.
+When no server answers at all it is the internet, and Throne is left alone. `claude-lock route` lists the profiles, the best first;
+`claude-lock route best` measures and goes there now.
 
 **Daily report** (*When the route drops → Daily report*, or `claude-lock report on --hour 21`): uptime,
 drops, latency and exit country once a day, as a notification and in Telegram. `claude-lock report`
@@ -323,7 +342,7 @@ tasks, projects and lock; nothing is shared between them.
 
 - The name at the top switches between them, with a dot for the state and the number of questions waiting there.
 - **All computers** (the button at the top right): the tasks and questions of every computer, each below its own name.
-  *Needs you*, *Working*, *In line* and *Finished* filter all of them at once. The button beside a name gives a task to
+  *Needs you*, *To review*, *Working*, *In line* and *Finished* filter all of them at once. The button beside a name gives a task to
   that computer, and every task says where it runs.
 - Notifications begin with the computer's name.
 - Two names that look alike? *More → Computers → Rename* changes it on this phone only.
@@ -397,6 +416,25 @@ text), and put the phone away. It needs session control, as above.
   what runs. Every task is an ordinary session: look in, answer, write to it.
 
 The phone API works the line off, so *Phone access* has to stay on. At the computer: `claude-lock task`.
+
+### Review what a task did
+
+A finished task waits for your judgement: *to review*. On its screen are Claude's answer, every file it changed (over all its commits),
+and whether the tests ran and how they ended. That comes from the commands Claude really ran: `pytest | tail` does not say
+whether the tests passed, so it is called *not clear* and the output is shown; and it says when files were edited after the
+tests.
+
+- **Accept and merge** puts a task's branch into the branch that is checked out in the project, as a merge commit in your name. Nothing is
+  pushed. Only what you looked at is merged. It is tried in git's own store first, so a conflict is known before any file is
+  touched; your own uncommitted work stays as it is, and where it is in the way the merge is refused. Needs git 2.38.
+- **Send back** with what should be different, typed or dictated: the same Claude goes on in the same copy, also when its session was closed.
+  For missing tests and for conflicts with the project the words are ready.
+- **Reject** merges nothing and deletes nothing: the work stays on its branch.
+- **Take it back** undoes each of them on the same screen; a merge until something new is committed on top or it is pushed.
+- A task without a copy of its own worked in the project itself, so *Accept* only ticks it off.
+
+*All computers → To review* is one queue over all of them, and after each judgement *Next to review* goes on. At the computer:
+*Phone → Projects and tasks*, or `claude-lock task review ID`, `accept ID`, `back ID TEXT`, `reject ID`, `reopen ID`.
 
 ### See and approve the changes
 
@@ -502,6 +540,7 @@ claude-lock resume [ID|all]        reopen an interrupted session and tell Claude
 claude-lock dismiss ID|all         take interrupted sessions off the list; the conversations stay
 claude-lock on-drop [freeze|kill]  what the watchdog does when the route drops (--max SECONDS)
 claude-lock failover [ID…|auto|off]  backup profiles (--after SECONDS)
+claude-lock route [on|off|measure|best]  the smart route: how the profiles do, the best first (--json)
 claude-lock usage [-d 7] [--json]  tokens per day and per project
 claude-lock history [-H 24]        uptime and latency per hour and per profile
 claude-lock events [-n 20]         recent activity
@@ -509,6 +548,7 @@ claude-lock phone [pair NAME|on|off|unpair ID]   the phone app
 claude-lock tailscale [on|off]      reach this computer from anywhere, and let the phone use its route
 claude-lock projects [add|remove FOLDER]   what the phone can give tasks to
 claude-lock task [new FOLDER TEXT|stop ID|next ID|again ID|remove ID|pause|go|stop-all]   (new: --own --plan --first)
+claude-lock task [review ID|accept ID|back ID TEXT|reject ID|reopen ID]   judge what a task did
 claude-lock prompt [add NAME TEXT|remove NAME|first NAME]   your ready-made prompts
 claude-lock phone control on | off   let paired phones read, answer, write to and start Claude sessions
 claude-lock telegram [setup|detect|test|on|off|listen|no-listen|forget]   your bot
@@ -520,7 +560,7 @@ claude-lock watch [--dry-run]      the watchdog loop (--dry-run never acts: safe
 ```
 
 Terminal UI keys: `C` connect · `l` lock · `w` Wi-Fi only · `e` LAN only · `x` kill-switch · `p` profile ·
-`s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
+`b` best route · `B` smart route on/off · `s` sync · `t` restart Throne · `F` freeze one · `f` freeze/thaw all · `R` resume · `K` kill one ·
 `k` kill all · `a` / `d` approve / deny ·
 `o` token saver · `O` its mode · `n` learning · `N` its mode · `m` pair phone · `g` Telegram · `c` cancel the running action · `r` refresh · `q` quit.
 
@@ -546,6 +586,7 @@ defaults; most of them can be changed in the app.
 | `reroute_rest` | `true` | move the default route off Claude's card |
 | `auto_reconnect` | `true` | bring the locked card back up when it drops |
 | `failover_profiles`, `failover_after` | `[]`, `60` | backup profiles |
+| `smart_route` | `false` | measure the profiles all the time, and after a drop go to the healthiest |
 | `exit_check_every` | `300` | seconds between exit checks |
 | `freeze_on_bad_exit` | `true` | treat a blocked exit country like a drop |
 | `auto_connect` | `true` | start Throne when it is not running, while the lock is on |
@@ -653,6 +694,8 @@ claudelock/learn.py      learning: installs the mod, its status, mode, forget an
 claudelock/modkit.py     what both share: finding `claude`, installing and removing a mod
 claudelock/mods/         the mods themselves (TypeScript, loaded by Claude Code): tokenban, tailor
 claudelock/projects.py, tasks.py    projects on this computer, and the line of tasks for them
+claudelock/review.py, testruns.py    judging a finished task: merge, send back, reject; whether its tests passed
+claudelock/routes.py     the smart route: asking the servers, the ranking, the suggestion
 claudelock/changes.py    what is changed in a project: show, commit, put back, undo
 claudelock/prompts.py    ready-made prompts of your own
 mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
@@ -671,7 +714,8 @@ all process control, signals, nftables and NetworkManager mocked; nothing real i
 
 ```bash
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
-~/.local/share/claude-lock/venv/bin/python tests/test_tasks.py     # projects and tasks: real git, a pretend Claude
+~/.local/share/claude-lock/venv/bin/python tests/test_tasks.py     # projects, tasks and their review: real git, a pretend Claude
+~/.local/share/claude-lock/venv/bin/python tests/test_routes.py    # the smart route: real sockets, a pretend Throne
 ~/.local/share/claude-lock/venv/bin/python tests/test_changes.py   # changes and prompts: real git
 ~/.local/share/claude-lock/venv/bin/python tests/test_tailnet.py   # the Tailscale button, with a pretend Tailscale
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude

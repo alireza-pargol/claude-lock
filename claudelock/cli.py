@@ -267,6 +267,10 @@ def main(argv=None) -> None:
     fo = sub.add_parser("failover", help="backup profiles to try when the pinned one stays down")
     fo.add_argument("profiles", nargs="*", help="profile ids or names, in order; 'auto' picks the fastest, 'off' clears the list")
     fo.add_argument("--after", type=int, help="seconds down before switching")
+    rt = sub.add_parser("route", help="the smart route: how the profiles did, and which is best")
+    rt.add_argument("action", nargs="?", default="list", choices=["list", "on", "off", "measure", "best"],
+                    help="on: measure all the time, and after a drop go to the healthiest · measure: now · best: switch to it now")
+    rt.add_argument("--json", action="store_true")
     tg = sub.add_parser("telegram", help="your own Telegram bot: alerts, and /cl commands",
                         description="setup: --token from @BotFather, --chat your chat id (or 'detect' after sending "
                                     "/start to the bot). Several chats: --chat 111,222")
@@ -304,10 +308,12 @@ def main(argv=None) -> None:
     pj.add_argument("folder", nargs="?", help="add/remove: a folder whose projects the phone shows")
     pj.add_argument("--json", action="store_true")
     tk = sub.add_parser("task", help="tasks for Claude: they wait in line and run by themselves")
-    tk.add_argument("action", nargs="?", default="list", choices=["list", "new", "stop", "next", "again", "remove", "pause", "go", "stop-all"],
-                    help="new FOLDER TEXT · stop, next, again, remove ID · pause: nothing new starts · go: carry on")
+    tk.add_argument("action", nargs="?", default="list", choices=["list", "new", "stop", "next", "again", "remove", "pause", "go", "stop-all",
+                                                                         "review", "accept", "back", "reject", "reopen"],
+                    help="new FOLDER TEXT · stop, next, again, remove ID · pause: nothing new starts · go: carry on · review ID: what it did · "
+                         "accept ID: merge it · back ID TEXT: the same Claude goes on · reject ID · reopen ID: take the judgement back")
     tk.add_argument("what", nargs="?", help="new: the project's folder · otherwise the task's id")
-    tk.add_argument("text", nargs="*", help="new: what Claude should do")
+    tk.add_argument("text", nargs="*", help="new: what Claude should do · back: what should be different")
     tk.add_argument("--own", action="store_true", help="in a copy of the project, on a branch of its own")
     tk.add_argument("--plan", action="store_true", help="Claude plans first and asks for your OK")
     tk.add_argument("--first", action="store_true", help="before the others in line")
@@ -480,6 +486,24 @@ def main(argv=None) -> None:
         lst = c.cfg.failover_profiles
         p(("Failover after %ds: " % c.cfg.failover_after + " → ".join(f"{i} ({names.get(i, '?')})" for i in lst))
           if lst else "[dim]No failover profiles (claude-lock failover ID [ID…])[/]")
+    elif a.cmd == "route":
+        from . import routes
+        if a.action in ("on", "off"):
+            run_action(lambda progress: c.set_option(smart_route=a.action == "on"))
+        if a.action in ("on", "measure"):
+            run_action(c.route_measure)
+        elif a.action == "best":
+            run_action(c.route_best)
+        d = c.routes_status()
+        if a.json:
+            return print(json.dumps(d, indent=2, ensure_ascii=False))
+        p(f"\n {routes.TITLE}  {'on' if d['on'] else 'off: claude-lock route on'}" + ("" if d["at"] else " · never measured"))
+        for x in d["profiles"]:
+            p(f"  {'●' if x['current'] else ' '} {x['id']:>4}  {x['name'][:34]}", markup=False)
+            p(f"          {routes.says(x)}", markup=False)
+        if s := d["suggest"]:
+            p(f"\n  {s['drops']} drops within an hour. Better: {s['name']} ({s['text']}): claude-lock route best", markup=False)
+        p()
     elif a.cmd == "on-drop":
         if a.mode:
             c.cfg.on_drop = a.mode
@@ -645,13 +669,32 @@ def main(argv=None) -> None:
             p(f"  {x['name']}: {' '.join(x['text'].split())[:100]}", markup=False)
         p()
     elif a.cmd == "task":
-        from . import remote, tasks
-        what = {"stop": tasks.cancel, "next": tasks.first, "remove": tasks.clear, "again": lambda i: tasks.again(i, c.cfg)["message"]}
+        from . import remote, review, tasks
+        what = {"accept": c.task_accept, "reject": c.task_reject, "reopen": c.task_reopen, "stop": tasks.cancel, "next": tasks.first, "remove": tasks.clear, "again": lambda i: tasks.again(i, c.cfg)["message"]}
         if a.action == "new":
             if not a.what or not a.text:
                 fail('claude-lock task new FOLDER "what Claude should do"')
             remote.need(c.cfg)
             run_action(lambda progress: tasks.add(os.path.abspath(os.path.expanduser(a.what)), " ".join(a.text), c.cfg, a.own, a.plan, a.first)["message"])
+        elif a.action == "review":
+            if not a.what:
+                fail("claude-lock task review ID")
+            try:
+                d = c.task_review(a.what)
+            except (OpError, ValueError) as e:
+                fail(str(e))
+            if a.json:
+                return print(json.dumps(d, indent=2, ensure_ascii=False))
+            p(f"\n {tasks.VERDICTS.get(d['review'], 'nothing to review')}")
+            for ln in review.lines(d):
+                p(f"  {ln}", markup=False)
+            for x in (d["files"] or {"list": []})["list"]:
+                p(f"    {x['path']}" + ("" if x["binary"] else f"  +{x['add']} −{x['del']}"), markup=False)
+            return p()
+        elif a.action == "back":
+            if not a.what or not a.text:
+                fail('claude-lock task back ID "what should be different"')
+            run_action(lambda progress: c.task_back(a.what, " ".join(a.text)))
         elif a.action in what:
             if not a.what:
                 fail(f"claude-lock task {a.action} ID")
@@ -663,7 +706,7 @@ def main(argv=None) -> None:
             return print(json.dumps(d, indent=2, ensure_ascii=False))
         p(f"\n Tasks  {tasks.summary(d)}")
         for t in d["tasks"]:
-            p(f"  {t['id']}  {tasks.WORDS[t['now']]:<8}  {t['name']}: {t['title']}", markup=False)
+            p(f"  {t['id']}  {tasks.badge(t)[0]:<9}  {t['name']}: {t['title']}", markup=False)
             if note := t["why"] or t["note"] or t["branch"]:
                 p(f"      {note.splitlines()[0][:150]}", markup=False)
         if d["on"] and not c.phone_status()["running"]:

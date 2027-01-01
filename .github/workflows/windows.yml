@@ -51,6 +51,11 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_changes.py'
+      - name: Tests of the smart route
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: '& "$env:USERPROFILE\.local\share\claude-lock\venv\Scripts\python.exe" tests/test_routes.py'
       - name: The kill-switch in the real firewall, with a real tunnel
         if: ${{ !cancelled() }}
         shell: pwsh

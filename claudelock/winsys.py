@@ -23,6 +23,7 @@ __all__ = [
     "proc_cwd", "proc_started", "proc_signal", "lock_fd", "unlock_fd", "arm_cancel", "interrupt", "spawn", "sudo",
     "admin", "hosts_blocked", "hosts_block", "hosts_unblock", "claude_pids", "kill_claude", "notify", "open_url", "svc",
     "svc_active", "svc_enabled", "svc_register", "links", "iface_up", "vpn_ips", "phone_port", "no_conns_note", "default_iface",
+    "bind_socket",
     "sockets_to", "link_up", "nm_connection", "nm_metrics", "nm_set_metric", "direct_sockets", "killswitch_apply",
     "killswitch_remove", "killswitch_active", "killswitch_current", "killswitch_there", "tunnel_ip", "make_cert", "find_throne", "throne_proxy", "child_env", "python",
     "powershell"]
@@ -337,6 +338,14 @@ def vpn_ips() -> list[str]:
 def default_iface() -> str | None:
     names = {a.index: a.alias for a in _cards()}
     return next((names[i] for _m, i in winapi.default_routes() if i in names), None)
+
+
+def bind_socket(s: socket.socket, iface: str) -> None:
+    """This connection leaves over that network card, past any tunnel."""
+    i = next((a.index for a in _cards() if a.alias == iface), 0)
+    if not i:
+        raise OSError("no such network card")
+    s.setsockopt(socket.IPPROTO_IP, 31, socket.htonl(i).to_bytes(4, sys.byteorder))      # IP_UNICAST_IF, in network order
 
 
 def _tcp() -> list:

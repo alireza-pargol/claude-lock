@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import config, files, learn, remote, projects, sessions, system, tailnet, tasks, telegram, tokens, usage
+from . import config, files, learn, remote, projects, review, routes, sessions, system, tailnet, tasks, telegram, tokens, usage
 from .config import STATE_DIR, Config
 from .sessions import Session
 from .system import Link, OpError, ProxyCheck
@@ -39,10 +39,11 @@ OPS = {"lock_on", "lock_off", "link_on", "link_off", "killswitch_on", "killswitc
        "resume_all", "dismiss_session", "dismiss_all", "check_exit_msg", "freeze_session", "thaw_session", "answer_prompt", "tokens_on",
        "tokens_off", "tokens_mode", "learn_on", "learn_off", "learn_mode", "learn_reset", "learn_forget",
        "backups_auto", "send_report", "phone_control", "tailscale_on", "tailscale_off",
-       "projects_add", "projects_remove", "tasks_pause", "tasks_stop"}
+       "projects_add", "projects_remove", "tasks_pause", "tasks_stop",
+       "task_accept", "task_reject", "task_reopen", "task_back", "route_measure", "route_best"}
 
 
-THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "sync", "restart_throne",
+THRONE_OPS = {"lock_on", "lock_off", "link_on", "link_off", "set_profile", "route_best", "sync", "restart_throne",
               "killswitch_on", "killswitch_off"}
 
 
@@ -572,7 +573,11 @@ class Controller:
         why = self._why_down(p)
         link = self.link_lock()
         nets = system.default_iface() and (not link or system.iface_up(link["iface"]))
-        spare = [q for q in map(self.throne.profile, self.cfg.failover_profiles) if q and q.id != p.id] if nets else []
+        ids = self.cfg.failover_profiles
+        if self.cfg.smart_route and nets:
+            report("Looking for the healthiest profile…")
+            ids = [x["id"] for x in routes.rank(self, routes.measure(self)["r"]) if x["answers"] is not False][:4]
+        spare = [q for q in map(self.throne.profile, ids) if q and q.id != p.id] if nets else []
         for q in spare:
             report(f"{p.name} does not answer, trying {q.name}…")
             try:
@@ -640,6 +645,26 @@ class Controller:
             raise OpError("Throne has no good test results to choose from: test your profiles in Throne, then try again")
         self.set_option(failover_profiles=ids)
         return "Backup profiles: " + ", ".join(self.throne.profile(i).name for i in ids)
+
+    # ---------- smart route ----------
+    def routes_status(self) -> dict:
+        return routes.status(self)
+
+    def route_measure(self, progress: Progress = _noop) -> str:
+        r = routes.measure(self)["r"].values()
+        said = [v for v in r if v["ok"] is not None]
+        if not said:
+            raise OpError("No profile could be measured" if system.default_iface() else "This computer has no network connection")
+        return f"{sum(bool(v['ok']) for v in said)} of {len(said)} servers answer" + (f"; {len(r) - len(said)} cannot be measured" if len(r) > len(said) else "")
+
+    def route_best(self, progress: Progress = _noop) -> str:
+        progress("Measuring the profiles…")
+        x = routes.best(self, routes.measure(self))
+        if not x:
+            raise OpError("No profile's server answers")
+        if x["current"]:
+            return f"{x['name']} is the best one already"
+        return self.set_profile(x["id"], progress)
 
     # ---------- daily report ----------
     def report_text(self) -> str:
@@ -977,6 +1002,23 @@ class Controller:
 
     def tasks_stop(self, progress: Progress = _noop) -> str:
         return tasks.stop_all()
+
+    def task_review(self, tid: str) -> dict:
+        return review.view(tid, self.cfg)
+
+    def task_accept(self, tid: str, head: str = "", into: str = "", progress: Progress = _noop) -> str:
+        """head, into: what was looked at; without them, what is there now."""
+        d = {} if head else review.view(tid, self.cfg)
+        return review.accept(tid, head or d["head"], into or d.get("into", ""), self.cfg)
+
+    def task_reject(self, tid: str, progress: Progress = _noop) -> str:
+        return review.reject(tid)
+
+    def task_reopen(self, tid: str, progress: Progress = _noop) -> str:
+        return review.reopen(tid)
+
+    def task_back(self, tid: str, text: str, progress: Progress = _noop) -> str:
+        return review.send_back(tid, text, self.cfg)
 
     # ---------- Telegram ----------
     def telegram_status(self, check: bool = False) -> dict:
@@ -1498,12 +1540,38 @@ class Controller:
             return
         d = {"t": bucket["t"], "ok": bucket["ok"], "fail": bucket["fail"], "p": bucket.get("p"),
              "if": bucket.get("if"), "ms": round(bucket["ms"] / bucket["ok"]) if bucket["ok"] else None}
+        d.update({k: bucket[k] for k in ("cc", "off") if bucket.get(k)})       # the country it came out in; no network: not the profile's fault
         try:
             files.append_text(HISTORY, json.dumps(d) + "\n")
             if HISTORY.stat().st_size > 1_500_000:          # ~ two weeks of minutes
                 files.write_text(HISTORY, "\n".join(files.read_text(HISTORY).splitlines()[-14 * 1440:]) + "\n")
         except OSError:
             pass
+
+    def _to_the_healthiest(self, tried: set[int], was: str, say: Callable[[str], None]) -> set[int]:
+        """The route is down: on to the best profile that was not tried yet. Returns those that were."""
+        d = routes.measure(self)
+        if routes.offline(d):
+            say("no server answers at all: it is the internet, not the profile")
+            return tried
+        tried = tried | {self.pinned_id()}
+        x = routes.best(self, d, tried)
+        if not x and len(tried) > 1:               # all of them once: from the start, the first one may be back
+            tried = {self.pinned_id()}
+            x = routes.best(self, d, tried)
+        if not x:
+            say("no other profile to go to")
+            return tried
+        say(f"smart route: {was} → {x['id']} ({x['name']}): {routes.says(x)}")
+        tried.add(x["id"])
+        try:
+            self.set_profile(x["id"], restart_watchdog=False)
+        except OpError as e:
+            say(f"failover failed: {e}")
+            event("failover", f"Switching to {x['name']} failed: {e}")
+            return tried
+        alert(self.cfg, "failover", "Switched profile", f"Profile {was} stayed down, Claude now tries {x['name']}: {routes.says(x)}")
+        return tried
 
     # ---------- watchdog ----------
     def watch(self, dry_run: bool = False) -> None:
@@ -1522,6 +1590,8 @@ class Controller:
         last_exit, last_reconnect, last_failover, last_ks = 0.0, 0.0, 0.0, 0.0
         told: set[str] = set()                    # approval prompts already announced
         ring: list[int] = []
+        tried: set[int] = set()                   # smart route: profiles of this outage that did not help
+        came_out = (0, "")                        # (profile, country) of the last exit check
         bucket = {"t": int(time.time() // 60 * 60), "ok": 0, "fail": 0, "ms": 0.0}
 
         def label() -> str:
@@ -1536,6 +1606,8 @@ class Controller:
             + (f" (kill after {cfg.freeze_max}s frozen)" if mode == "freeze" else "")
             + (f", failover {cfg.failover_profiles}" if cfg.failover_profiles else ""))
         hb = STATE_DIR / "watchdog-dry.json" if dry_run else WATCHDOG_STATE
+        if cfg.smart_route and not dry_run:
+            routes.Measurer(self).start()
         while True:
             try:
                 if time.time() - MAINTENANCE.stat().st_mtime < 180:
@@ -1558,6 +1630,7 @@ class Controller:
                 old = ex
                 ex = self.check_exit()
                 if ex.get("ok"):
+                    came_out = (self.pinned_id(), ex.get("country", ""))
                     if ex.get("bad") and not old.get("bad"):
                         msg = f"Claude comes out in {ex['country']} ({ex['ip']}), which is a blocked region"
                         say(msg)
@@ -1605,11 +1678,18 @@ class Controller:
                 ll = self.link_lock()
                 bucket = {"t": mk, "ok": 0, "fail": 0, "ms": 0.0, "p": self.pinned_id(), "if": ll and ll["iface"]}
             bucket.setdefault("p", self.pinned_id())
+            if came_out[0] == bucket["p"]:
+                bucket["cc"] = came_out[1]
+            elif came_out[0]:                      # another profile since then: ask again, once
+                last_exit, came_out = 0.0, (0, "")
             if chk.ok:
                 bucket["ok"] += 1
                 bucket["ms"] += chk.ms or 0
             else:
                 bucket["fail"] += 1
+                ll = self.link_lock()
+                if not (system.iface_up(ll["iface"]) if ll else system.default_iface()):
+                    bucket["off"] = True
 
             if healthy:
                 fails, oks, starts = 0, oks + 1, 0
@@ -1617,7 +1697,7 @@ class Controller:
                 fails, oks = fails + 1, 0
 
             if not down and fails >= cfg.fails_to_kill:
-                down, down_since, ring = True, now, []
+                down, down_since, ring, tried = True, now, [], set()
                 ll = self.link_lock()
                 if bad_exit:
                     why = f"exit in a blocked country ({ex.get('country')}, {ex.get('ip')})"
@@ -1671,6 +1751,17 @@ class Controller:
                     if not dry_run and system.link_up(ll["iface"]):
                         event("link", f"Reconnected {ll['iface']}")
                 # the profile stays down while the link is fine: try the next one
+                elif cfg.smart_route:
+                    wait = min(routes.NEXT, cfg.failover_after) if tried else cfg.failover_after
+                    if (not dry_run and not bad_exit and now - down_since >= cfg.failover_after and now - last_failover >= wait and self.throne.running()
+                            and not _op_busy() and system.default_iface() and (not ll or system.iface_up(ll["iface"]))):
+                        last_failover = now
+                        try:
+                            tried = self._to_the_healthiest(tried, label(), say)
+                        except Exception as e:     # noqa: BLE001  (never let it stop the watchdog)
+                            say(f"failover failed: {e}")
+                            event("failover", f"Switching the profile failed: {e}")
+                        last_failover = time.time()    # the measuring and the switch took a while themselves
                 elif (cfg.failover_profiles and not bad_exit and now - down_since >= cfg.failover_after
                       and now - last_failover >= cfg.failover_after and self.throne.running()
                       and (not ll or system.iface_up(ll["iface"]))):

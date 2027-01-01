@@ -18,7 +18,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, remote, sessions, system, tailnet, tasks, traymenu, usage
+from . import __version__, config, remote, review, routes, sessions, system, tailnet, tasks, traymenu, usage
 from .config import CONFIG_FILE, STATE_DIR
 from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
@@ -198,6 +198,42 @@ class TailscaleDialog(QDialog):
         super().done(r)
 
 
+class ReviewDialog(QDialog):
+    """What a finished task did, and your judgement."""
+
+    def __init__(self, win: Window, t: dict, d: dict):
+        super().__init__(win)
+        self.setWindowTitle("Review")
+        self.setFixedWidth(480)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 20, 24, 18)
+        v.setSpacing(12)
+        v.addWidget(label(t["title"], "heading", True))
+        v.addWidget(label("\n".join(review.lines(d)), "", True))
+        b = QHBoxLayout()
+        b.addStretch()
+        b.addWidget(button("Close", self.reject))
+
+        def does(fn, *args):
+            return lambda: (self.accept(), win.act(fn, *args))
+        if d["review"] == "open":
+            say = QLineEdit(placeholderText="What should be different? (to send it back)")
+            v.addWidget(say)
+            b.addWidget(button("Reject", does(win.ctl.task_reject, t["id"]), "red"))
+            back = button("Send back", lambda: (self.accept(), win.act(win.ctl.task_back, t["id"], say.text())))
+            back.setEnabled(False)
+            say.textChanged.connect(lambda x: back.setEnabled(bool(x.strip())))
+            b.addWidget(back)
+            go = button("Accept and merge" if d["own"] else "Accept", does(win.ctl.task_accept, t["id"], d["head"], d["into"]), "go")
+            go.setEnabled(not d["why"])
+            b.addWidget(go)
+        else:
+            undo = button("Take it back", does(win.ctl.task_reopen, t["id"]))
+            undo.setEnabled(not d["undo"])
+            b.addWidget(undo)
+        v.addLayout(b)
+
+
 class TasksDialog(QDialog):
     """The line of tasks from the phone, and the folders its projects are looked for in."""
 
@@ -226,6 +262,12 @@ class TasksDialog(QDialog):
     def refresh(self) -> None:
         self.win.render_tasks(self.show_state)
 
+    def judge(self, t: dict) -> None:
+        try:
+            ReviewDialog(self.win, t, self.win.ctl.task_review(t["id"])).exec()
+        except (OSError, OpError) as e:
+            self.win.toast(f"✗ {e}")
+
     def pick(self) -> None:
         if d := QFileDialog.getExistingDirectory(self, "A folder with projects in it"):
             self.win.act(self.win.ctl.projects_add, os.path.normpath(d))
@@ -235,7 +277,7 @@ class TasksDialog(QDialog):
         self.rest.setVisible(d["on"] and (d["paused"] or any(t["state"] == "waiting" for t in d["tasks"])))
         self.rest.setText("Go on" if d["paused"] else "Pause")
         self.halt.setVisible(any(t["state"] == "running" for t in d["tasks"]))
-        key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"]) for t in d["tasks"]])
+        key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"], t["review"]) for t in d["tasks"]])
         if key == self.key:
             return
         self.key = key
@@ -243,7 +285,7 @@ class TasksDialog(QDialog):
         self.dirs.rows.clear()
         for t in d["tasks"][:8]:
             self.line.rows.add(Row(t["title"], f"{t['name']} · {t['why'] or t['note'] or t['branch'] or t['text']}".splitlines()[0][:140], "",
-                                   Badge(tasks.WORDS[t["now"]], {"done": "green", "failed": "red", "asks": "red", "running": "amber", "frozen": "blue"}.get(t["now"], ""))))
+                                   Badge(*tasks.badge(t)), **({"on_click": lambda t=t: self.judge(t)} if t["review"] else {})))
         if not d["tasks"]:
             self.line.rows.add(Row("No task", "" if d["on"] else f"Switch on “{remote.TITLE}” first"))
         for x in d["dirs"]:
@@ -516,6 +558,10 @@ class Window(traymenu.Actions, QMainWindow):
                                                                           "the route is back", "stop", Stepper(self.s_fmax)))
         self.sw_resume = g.rows.add(SwitchRow("Auto-resume", "Reopen sessions that were killed in the middle of a task and "
                                               "tell Claude to continue", "repeat", lambda on: self.set_opt(auto_resume=on)))
+        self.sw_smart = g.rows.add(SwitchRow(routes.TITLE, routes.HELP, "gauge", lambda on: self.set_opt(smart_route=on)))
+        self.best: dict = {}
+        self.r_best = g.rows.add(Row("", "", "vpn", button("Switch", lambda: self.act(self.ctl.set_profile, self.best["id"]), "go")))
+        self.r_best.hide()
         self.r_failover = g.rows.add(Expander("Backup profiles", "Tried in order when the pinned profile stays down", "vpn",
                                               button("Suggest", lambda: self.act(self.ctl.backups_auto), "flat",
                                                      "The fastest ones in Throne's last test, same country first"),
@@ -999,6 +1045,14 @@ class Window(traymenu.Actions, QMainWindow):
         self.row_fmax.setVisible(cfg.on_drop != "kill")
         self.g_smart.rows.lines()
         self.sw_resume.set(cfg.auto_resume)
+        self.sw_smart.set(cfg.smart_route)
+        self.best = routes.brief(cfg)["suggest"] or {}
+        if self.best and s.profile and s.profile.id != self.best["from"]:
+            self.best = {}
+        self.r_best.setVisible(bool(self.best))
+        if self.best:
+            self.r_best.title.setText(f"{self.best['drops']} drops within an hour. Better: {self.best['name']}")
+            self.r_best.set_sub(self.best["text"])
         self.sw_auto.set(cfg.auto_connect)
         self.sw_tray.set(cfg.tray)
         self.sw_report.set(cfg.daily_report)

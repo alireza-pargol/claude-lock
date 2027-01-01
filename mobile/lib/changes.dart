@@ -14,8 +14,8 @@ String _files(int n) => '$n file${n == 1 ? '' : 's'}';
 String _query(Map<String, String> q) => q.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&');
 
 /// Name first, its folder below: on a phone the end of a path is what matters.
-class _FileRow extends StatelessWidget {
-  const _FileRow(this.f, {this.leading, this.onTap, this.again = false});
+class FileRow extends StatelessWidget {
+  const FileRow(this.f, {super.key, this.leading, this.onTap, this.again = false});
   final Map f;
   final Widget? leading;
   final VoidCallback? onTap;
@@ -214,7 +214,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
         children: [
           if (files.isEmpty) const ListTile(leading: Icon(Icons.task_alt_rounded), title: Text('Everything is committed')),
           for (final f in files)
-            _FileRow(f,
+            FileRow(f,
                 again: again.contains(f['path']),
                 leading: Checkbox(
                     semanticLabel: '${f['path']}',
@@ -335,7 +335,7 @@ class _CommitScreenState extends State<CommitScreen> {
               Section(title: _files(l.length + hidden), children: [
                 if (l.isEmpty) const ListTile(title: Text('No file was changed')),
                 for (final f in l)
-                  _FileRow(f,
+                  FileRow(f,
                       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => FileScreen(widget.m, widget.place, '${f['path']}', commit: widget.id)))),
                 if (hidden > 0) ListTile(dense: true, title: Text('$hidden more are not shown')),
               ]),

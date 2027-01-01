@@ -71,3 +71,12 @@ Built. Tried on a real Android phone with Throne and one computer; choosing betw
 - *This phone goes out through*: its own VPN app, any of the computers, or no VPN. Throne for Android is switched on from there,
   other VPN apps open. Tailscale comes back by itself when a computer is chosen.
 - An address where another network answers is passed over, and only a wrong certificate is called one.
+
+## 7. Review, and the smart route (1.13.0)
+
+Built. Tried on a real Linux computer and Android phone; on Windows by the automated tests only.
+
+- **Review**: finished tasks of all computers in one queue, with the answer, the changes and how the tests ended. Accept and merge, send
+  back with words, or reject, and take each of them back.
+- **Smart route**: the profiles are measured all the time without touching Throne; after a drop Claude goes to the healthiest one, and a
+  better one is suggested while the one in use keeps dropping.

@@ -236,6 +236,21 @@ class FakeApi extends Api {
     {'path': '/home/me/api', 'name': 'api', 'in': '/home/me', 'branch': '', 'git': false, 'used': _now - 9000, 'trusted': true},
     {'path': '/home/me/projects/blog', 'name': 'blog', 'in': '/home/me/projects', 'branch': 'dev', 'git': true, 'used': _now - 90000, 'trusted': false},
   ];
+  Map review = {
+    'id': 'task-1', 'review': 'open', 'own': true, 'head': 'b' * 40, 'into': 'main', 'why': '', 'undo': '',
+    'tests': {'state': 'ok', 'command': 'pytest -q', 'output': '12 passed in 0.8s', 'stale': false},
+    'files': {'list': [changedFile('src/cart/total.py', add: 12, del: 3), changedFile('tests/test_total.py', add: 30, del: 0)], 'hidden': 0},
+    'commits': [{'id': 'c' * 40, 'at': _now - 100, 'subject': 'Round once', 'new': true}],
+  };
+  Map routes = {
+    'on': true, 'at': _now - 60, 'suggest': null,
+    'profiles': [
+      {'id': 3, 'name': 'Paris', 'current': false, 'up': .998, 'minutes': 1200, 'ms': 190, 'answers': true, 'answer_ms': 22, 'why': '', 'country': 'FR'},
+      {'id': 28, 'name': 'Frankfurt', 'current': true, 'up': .85, 'minutes': 300, 'ms': 514, 'answers': true, 'answer_ms': 20, 'why': '', 'country': 'DE'},
+      {'id': 5, 'name': 'Oslo Hysteria', 'current': false, 'up': null, 'minutes': 0, 'ms': null, 'answers': null, 'answer_ms': null, 'why': 'not measured (UDP)', 'country': ''},
+      {'id': 4, 'name': 'Oslo', 'current': false, 'up': .4, 'minutes': 20, 'ms': 900, 'answers': false, 'answer_ms': null, 'why': 'its server does not answer', 'country': 'NO'},
+    ],
+  };
   Map? tailscale; // null: an older computer
   Map changes = changed();
   Map file = {
@@ -280,6 +295,8 @@ class FakeApi extends Api {
     if (path.startsWith('/v1/changes?')) return _json(changes);
     if (path == '/v1/tailscale') return tailscale ?? (throw ApiError('unknown path', code: 404));
     if (path == '/v1/tasks') return _json(line);
+    if (path.startsWith('/v1/review?')) return _json({...review, 'id': Uri.parse(path).queryParameters['id']});
+    if (path == '/v1/routes') return _json(routes);
     if (path.startsWith('/v1/projects')) return _json({'projects': projects});
     if (path.startsWith('/v1/project?')) {
       final p = projects.firstWhere((p) => p['path'] == Uri.parse(path).queryParameters['path']);

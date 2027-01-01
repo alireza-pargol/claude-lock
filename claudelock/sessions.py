@@ -475,14 +475,14 @@ def resume_mode(cfg: Config) -> str:
     raise system.OpError("No tmux and no terminal: install tmux (sudo apt install tmux)")
 
 
-def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: str = "") -> str:
+def resume(sid: str, cwd: str, cfg: Config, prompt: str | None = None, label: str = "", more: list[str] | None = None) -> str:
     """Open the session again in a terminal (or tmux) and tell Claude to carry on."""
     if not os.path.isdir(cwd):
         raise system.OpError(f"The session's folder is gone: {cwd}")
     title = f"Claude · {label or Path(cwd).name}"
     # -- : a message that starts with a dash is still a message
     ask = [*(["--"] if prompt.startswith("-") else []), prompt] if prompt else []
-    where = _launch(sid, ["--resume", sid, *ask], cwd, cfg, label, title)
+    where = _launch(sid, ["--resume", sid, *(more or []), *ask], cwd, cfg, label, title)
     _note_resume(sid)
     forget(sid)
     return f"Resumed {label or sid[:8]} in {where}"

@@ -26,6 +26,7 @@ KEPT, DAYS = STATE_DIR / "put-back", 30                # files as they were befo
 MOST, LINES, WIDE = 300, 3000, 2000                    # files in a list; lines of a file; characters of a line
 KEEP_MAX, HASH_MAX = 200_000_000, 4_000_000            # bytes: a copy is kept up to here; read for its mark up to here
 LOG = 15                                               # commits shown
+ALL = "all"                                            # instead of a commit: everything a task did, as one
 NO_GIT = "This folder is not a git project"
 MOVED = "changed since you looked at it. Look again first"
 _COMMIT, _KEPT = re.compile(r"[0-9a-f]{7,64}"), re.compile(r"back-[0-9a-f]{12}")
@@ -60,7 +61,7 @@ def _place(q: dict, cfg: Config) -> dict:
         t = tasks._one(tasks._read(), q["task"])
         if t.get("copy") and not os.path.isdir(t["copy"]):
             raise OpError("The copy of this task is gone")
-        return {"cwd": t.get("copy") or t["folder"], "base": t.get("base", ""), "title": t["title"], "session": t.get("session", "")}
+        return {"cwd": t.get("copy") or t["folder"], "base": _since(t), "title": t["title"], "session": t.get("session", "")}
     if q.get("session"):
         sid = q["session"]
         p, x = remote._path(sid), remote._find(sid)
@@ -71,6 +72,17 @@ def _place(q: dict, cfg: Config) -> dict:
     if q.get("folder"):
         return {"cwd": projects.need(q["folder"], cfg)["path"], "base": "", "title": "", "session": ""}
     raise KeyError("task, session or folder")
+
+
+def _since(t: dict) -> str:
+    """Where a task's own work begins: after what its branch took over from the project in the meantime."""
+    if not t.get("copy"):
+        return ""
+    m = t.get("merged") or {}
+    r = _git(t["copy"], "merge-base", m.get("before") or _head(t["root"]) or t["base"], "HEAD")
+    at = r.stdout.strip() if r.returncode == 0 else ""
+    # all of it is in the project (merged by hand): then from where it began
+    return t["base"] if not at or at == _head(t["copy"]) else at
 
 
 def _root(cwd: str) -> str:
@@ -294,8 +306,10 @@ def _hunks(text: str) -> tuple[list[dict], bool]:
     return res, False
 
 
-def _range(root: str, commit: str) -> tuple[str, str]:
+def _range(root: str, commit: str, base: str = "") -> tuple[str, str]:
     """What a commit is compared with: the one before it; of a merge, the branch it was merged into."""
+    if commit == ALL and base:
+        return base, _head(root)
     if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
         raise ValueError("commit")
     r = _git(root, "rev-parse", "--verify", "-q", f"{commit}^{{commit}}")
@@ -306,10 +320,11 @@ def _range(root: str, commit: str) -> tuple[str, str]:
 
 
 def commit_view(q: dict, commit: str, cfg: Config) -> dict:
-    root = _root(_place(q, cfg)["cwd"])
+    p = _place(q, cfg)
+    root = _root(p["cwd"])
     if not root:
         raise OpError(NO_GIT)
-    a, b = _range(root, commit)
+    a, b = _range(root, commit, p["base"])
     at, who, text = (_need(root, "log", "-1", "--format=%ct%x1f%an%x1f%B", b, "--").split("\x1f") + ["", ""])[:3]
     n = _counts(_need(root, *_DIFF, "--numstat", "-z", a, b, "--", timeout=40))
     kinds = _need(root, *_DIFF, "--name-status", "-z", a, b, "--", timeout=40).split("\0")
@@ -320,11 +335,12 @@ def commit_view(q: dict, commit: str, cfg: Config) -> dict:
 
 def one(q: dict, path: str, commit: str, cfg: Config) -> dict:
     """One file: what was removed and added."""
-    root = _root(_place(q, cfg)["cwd"])
+    p = _place(q, cfg)
+    root = _root(p["cwd"])
     if not root:
         raise OpError(NO_GIT)
     if commit:
-        a, b = _range(root, commit)
+        a, b = _range(root, commit, p["base"])
         out = _need(root, *_DIFF, a, b, "--", path, timeout=40)
         f = {"path": path, "mark": ""}
     else:

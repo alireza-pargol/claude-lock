@@ -19,7 +19,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import remote, sessions, system, tailnet, tasks, usage  # noqa: E402
+from . import remote, review, routes, sessions, system, tailnet, tasks, usage  # noqa: E402
 from . import traymenu  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
@@ -610,6 +610,17 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.sw_resume.add_prefix(Gtk.Image(icon_name="media-playlist-repeat-symbolic"))
         self.sw_resume.connect("notify::active", lambda sw, _p: self.set_opt(auto_resume=sw.get_active()))
         g.add(self.sw_resume)
+        self.sw_smart = Adw.SwitchRow(title=routes.TITLE, subtitle=routes.HELP)
+        self.sw_smart.add_prefix(Gtk.Image(icon_name="starred-symbolic"))
+        self.sw_smart.connect("notify::active", lambda sw, _p: self.set_opt(smart_route=sw.get_active()))
+        g.add(self.sw_smart)
+        self.r_best = Adw.ActionRow(visible=False, title_lines=2, subtitle_lines=3)
+        go = Gtk.Button(label="Switch", valign=Gtk.Align.CENTER)
+        go.add_css_class("suggested-action")
+        go.connect("clicked", lambda *_: self.act(self.ctl.set_profile, self.best["id"]))
+        self.best: dict = {}
+        self.r_best.add_suffix(go)
+        g.add(self.r_best)
         self.r_failover = Adw.ExpanderRow(title="Backup profiles",
                                           subtitle="Tried in order when the pinned profile stays down")
         self.r_failover.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
@@ -982,7 +993,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
             halt.set_visible(any(t["state"] == "running" for t in d["tasks"]))
             rest.set_sensitive(True)
             halt.set_sensitive(True)
-            key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"]) for t in d["tasks"]])
+            key = (d["on"], d["dirs"], [(t["id"], t["now"], t["why"], t["note"], t["review"]) for t in d["tasks"]])
             if have["key"] == key:
                 return False
             have["key"] = key
@@ -996,9 +1007,14 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
                     r.add_suffix(w)
                 g.add(r)
                 have["rows"].append((g, r))
+                return r
             for t in d["tasks"][:12]:
-                put(g_line, t["title"], f"{t['name']} · {t['why'] or t['note'] or t['branch'] or t['text']}".splitlines()[0],
-                    badge(tasks.WORDS[t["now"]], {"done": "green", "failed": "red", "asks": "red", "running": "amber", "frozen": "blue"}.get(t["now"], "")))
+                word, tint = tasks.badge(t)
+                r = put(g_line, t["title"], f"{t['name']} · {t['why'] or t['note'] or t['branch'] or t['text']}".splitlines()[0], badge(word, tint))
+                if t["review"]:
+                    r.set_activatable(True)
+                    r.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                    r.connect("activated", lambda _r, t=t: self.review_dialog(t))
             if not d["tasks"]:
                 put(g_line, "No task", "" if d["on"] else f"Switch on “{remote.TITLE}” first")
             for x in d["dirs"]:
@@ -1019,6 +1035,49 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         dlg.present(self)
         refresh()
         GLib.timeout_add_seconds(2, refresh)
+
+    def review_dialog(self, t: dict):
+        """What a finished task did, and your judgement."""
+        def work():
+            try:
+                d, err = self.ctl.task_review(t["id"]), ""
+            except (OSError, OpError) as e:
+                d, err = None, str(e)
+            GLib.idle_add(show, d, err)
+
+        def show(d, err):
+            if not d:
+                self.toast(f"✗ {err}")
+                return False
+            dlg = Adw.AlertDialog(heading=t["title"], body="\n".join(review.lines(d)))
+            dlg.add_response("close", "Close")
+            say = Gtk.Entry(placeholder_text="What should be different? (to send it back)")
+            if d["review"] == "open":
+                dlg.set_extra_child(say)
+                dlg.add_response("reject", "Reject")
+                dlg.add_response("back", "Send back")
+                dlg.add_response("accept", "Accept and merge" if d["own"] else "Accept")
+                dlg.set_response_appearance("reject", Adw.ResponseAppearance.DESTRUCTIVE)
+                dlg.set_response_appearance("accept", Adw.ResponseAppearance.SUGGESTED)
+                dlg.set_response_enabled("accept", not d["why"])
+                dlg.set_response_enabled("back", False)
+                say.connect("changed", lambda e: dlg.set_response_enabled("back", bool(e.get_text().strip())))
+            else:
+                dlg.add_response("reopen", "Take it back")
+                dlg.set_response_enabled("reopen", not d["undo"])
+            dlg.set_close_response("close")
+
+            def answer(_d, r):
+                if r == "accept":
+                    self.act(self.ctl.task_accept, t["id"], d["head"], d["into"])
+                elif r == "back":
+                    self.act(self.ctl.task_back, t["id"], say.get_text())
+                elif r in ("reject", "reopen"):
+                    self.act(getattr(self.ctl, f"task_{r}"), t["id"])
+            dlg.connect("response", answer)
+            dlg.present(self)
+            return False
+        threading.Thread(target=work, daemon=True).start()
 
     def tailscale_dialog(self):
         dlg = Adw.Dialog(title=tailnet.TITLE, content_width=480, content_height=720)   # the steps arrive later: it would open too small
@@ -1472,6 +1531,14 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.row_fmax.set_value(max(1, cfg.freeze_max // 60))
         self.row_fmax.set_visible(cfg.on_drop != "kill")
         self.sw_resume.set_active(cfg.auto_resume)
+        self.sw_smart.set_active(cfg.smart_route)
+        self.best = routes.brief(cfg)["suggest"] or {}
+        if self.best and s.profile and s.profile.id != self.best["from"]:
+            self.best = {}
+        self.r_best.set_visible(bool(self.best))
+        if self.best:
+            self.r_best.set_title(GLib.markup_escape_text(f"{self.best['drops']} drops within an hour. Better: {self.best['name']}"))
+            self.r_best.set_subtitle(GLib.markup_escape_text(self.best["text"]))
         self.sw_auto.set_active(cfg.auto_connect)
         self.sw_tray.set_active(cfg.tray)
         self.sw_report.set_active(cfg.daily_report)

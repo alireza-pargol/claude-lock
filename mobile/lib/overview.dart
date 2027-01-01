@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'asks.dart';
 import 'model.dart';
+import 'route.dart';
 import 'session.dart';
 import 'widgets.dart';
 
@@ -20,6 +21,7 @@ class Overview extends StatelessWidget {
           _quick(context),
           ...asks(context, m, onOpen: (a) => SessionScreen.open(context, m, '${a['session']}', label: '${a['label']}')),
           ...prompts(context, m),
+          BetterRoute(m),
           _checks(context),
           _network(),
           if (m.hist != null) ..._stability(context, m.hist!),
@@ -314,12 +316,16 @@ Future<Map?> chooseProfile(BuildContext context, ComputerModel m, String title, 
 Future<void> pickProfile(BuildContext context, ComputerModel m) async {
   final p = await chooseProfile(context, m, 'Switch Claude to');
   if (p == null || !context.mounted) return;
+  await switchTo(context, m, p);
+}
+
+Future<void> switchTo(BuildContext context, ComputerModel m, Map p) async {
   final on = m.s['rule'] == true;
   if (await confirm(context, 'Switch Claude to ${p['name']}?',
           body: on ? 'Throne restarts for a few seconds; the watchdog holds fire meanwhile.' : 'The lock is off, so this only takes effect when you turn it on.',
           yes: 'Switch') &&
       context.mounted) {
-    run(context, m, 'profile', body: {'id': p['id']}, label: 'Switching profile');
+    await run(context, m, 'profile', body: {'id': p['id']}, label: 'Switching profile');
   }
 }
 

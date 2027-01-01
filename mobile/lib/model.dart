@@ -205,6 +205,18 @@ class ComputerModel extends ChangeNotifier {
   /// The computer shows changes, and keeps prompts.
   bool get showsChanges => controls && s['changes'] == true;
 
+  /// Finished tasks can be accepted, sent back or rejected.
+  bool get reviews => controls && s['review'] == true;
+
+  /// The computer ranks its profiles.
+  bool get routes => s['route'] is Map;
+
+  /// Another profile than the one in use, which keeps dropping: {id, name, drops, text}.
+  Map? get better {
+    final x = (s['route'] as Map?)?['suggest'] as Map?;
+    return x == null || x['from'] != profile?['id'] ? null : x;
+  }
+
   /// The computer takes files with a message.
   bool get takesFiles => controls && s['files'] == true;
 

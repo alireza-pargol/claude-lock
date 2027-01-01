@@ -96,6 +96,30 @@ class Throne:
                 res.append(Profile(i, n, t, groups.get(g, ""), srv, port, _bound(t, o), ms or 0, cc or ""))
         return res
 
+    def endpoints(self) -> list[dict]:
+        """[{"id", "server", "port", "udp", "tls", "sni"}]: what it takes to ask each profile's server whether it is there."""
+        if not self.installed:
+            return []
+        res = []
+        with self._ro() as c:
+            rows = c.execute("select id, type, outbound_json from profiles").fetchall()
+        for i, t, j in rows:
+            try:
+                o = json.loads(j)
+            except ValueError:
+                continue
+            if not isinstance(o, dict):
+                continue
+            srv, port = _server(o)
+            st, tls = o.get("streamSettings") or {}, o.get("tls") or {}
+            net = st.get("network") or (o.get("transport") or {}).get("type") or ""
+            sec = st.get("tlsSettings") or st.get("realitySettings") or {}
+            alpn = sec.get("alpn") or tls.get("alpn") or []
+            res.append({"id": i, "server": srv, "port": port, "tls": bool(tls.get("enabled")) or st.get("security") in ("tls", "reality"),
+                        "udp": t.removeprefix("xray") in ("hysteria", "hysteria2", "tuic", "wireguard") or net in ("kcp", "mkcp", "quic", "hysteria")
+                        or alpn == ["h3"], "sni": sec.get("serverName") or tls.get("server_name") or srv})
+        return res
+
     def profile(self, pid: int) -> Profile | None:
         return next((p for p in self.profiles() if p.id == pid), None)
 

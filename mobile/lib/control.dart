@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'model.dart';
 import 'overview.dart';
+import 'route.dart';
 import 'widgets.dart';
 
 class ControlScreen extends StatelessWidget {
@@ -183,10 +184,21 @@ class ControlScreen extends StatelessWidget {
             m.busy == null ? (v) => _option(context, 'freeze_max', v) : null),
       Toggle(Icons.replay_rounded, 'Auto-resume', 'Reopen sessions that were killed in the middle of a task',
           m.want('auto_resume', o['auto_resume'] == true), m.busy == null ? (v) => _option(context, 'auto_resume', v) : null),
+      if (m.routes) ...[
+        Toggle(Icons.auto_awesome_rounded, 'Smart route', 'Measures the profiles all the time, and goes to the healthiest', m.want('smart_route', o['smart_route'] == true),
+            m.busy == null ? (v) => _option(context, 'smart_route', v) : null),
+        ListTile(
+            contentPadding: const EdgeInsets.only(left: 56, right: 16),
+            title: const Text('How the profiles do'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => RouteScreen.open(context, m)),
+      ],
       ListTile(
         leading: const Icon(Icons.alt_route_rounded),
         title: const Text('Backup profiles'),
-        subtitle: Text(backups.isEmpty ? 'None: tried in order when the pinned one stays down' : 'Tried in this order'),
+        subtitle: Text(m.want('smart_route', o['smart_route'] == true)
+            ? backups.isEmpty ? 'None: the smart route chooses among all' : 'The smart route chooses among these'
+            : backups.isEmpty ? 'None: tried in order when the pinned one stays down' : 'Tried in this order'),
         trailing: IconButton(
           tooltip: 'Add a backup profile',
           icon: const Icon(Icons.add_rounded),
@@ -214,7 +226,7 @@ class ControlScreen extends StatelessWidget {
             onPressed: _do(() => _option(context, 'failover_profiles', [...backups]..removeAt(i))),
           ),
         ),
-      if (backups.isNotEmpty)
+      if (backups.isNotEmpty || o['smart_route'] == true)
         Choice<int>(Icons.hourglass_bottom_rounded, 'Switch after down for', after, minutes(const [30, 60, 120, 300], after),
             m.busy == null ? (v) => _option(context, 'failover_after', v) : null),
     ]);

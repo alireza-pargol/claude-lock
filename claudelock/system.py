@@ -448,6 +448,11 @@ def resolve(host: str, proxy: str | None = None, ttl: int = 600) -> set[str]:
     return set(hit["ips"]) if hit else set()
 
 
+def bind_socket(s: socket.socket, iface: str) -> None:
+    """This connection leaves over that network card, past any tunnel."""
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode())
+
+
 def sockets_to(ips: set[str]) -> dict[str, int]:
     """Count live TCP/UDP sockets to these IPs per bound interface ("" = not bound)."""
     counts: dict[str, int] = {}

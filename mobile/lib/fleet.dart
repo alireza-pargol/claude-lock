@@ -2,16 +2,17 @@
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'review.dart';
 import 'session.dart';
 import 'tasks.dart';
 import 'widgets.dart';
 
 /// What to show of each computer.
-enum Show { all, needs, working, line, finished }
+enum Show { all, needs, review, working, line, finished }
 
-const _words = {Show.all: 'All', Show.needs: 'Needs you', Show.working: 'Working', Show.line: 'In line', Show.finished: 'Finished'};
+const _words = {Show.all: 'All', Show.needs: 'Needs you', Show.review: 'To review', Show.working: 'Working', Show.line: 'In line', Show.finished: 'Finished'};
 
-Show _kind(Map task) => switch ('${task['now']}') {
+Show _kind(Map task) => toReview(task) ? Show.review : switch ('${task['now']}') {
       'asks' => Show.needs,
       'waiting' => Show.line,
       'done' || 'failed' || 'stopped' => Show.finished,
@@ -73,7 +74,7 @@ class _FleetScreenState extends State<FleetScreen> {
                     onSelected: (_) => setState(() => show = s),
                   ),
               ]),
-              for (final m in widget.models) _Computer(m, show, () => widget.onOpen(m), key: ValueKey(m.computer.deviceId)),
+              for (final m in widget.models) _Computer(m, show, widget.models, () => widget.onOpen(m), key: ValueKey(m.computer.deviceId)),
             ]),
           ),
         ),
@@ -81,16 +82,17 @@ class _FleetScreenState extends State<FleetScreen> {
 }
 
 class _Computer extends StatelessWidget {
-  const _Computer(this.m, this.show, this.onOpen, {super.key});
+  const _Computer(this.m, this.show, this.models, this.onOpen, {super.key});
   final ComputerModel m;
   final Show show;
+  final List<ComputerModel> models;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final all = show == Show.all, needs = all || show == Show.needs;
     final tasks = m.tasks.where((t) => all ? _kind(t) != Show.finished : _kind(t) == show).toList();
-    final done = all ? m.tasks.where(taskOver).toList() : const <Map>[];
+    final done = all ? m.tasks.where((t) => _kind(t) == Show.finished).toList() : const <Map>[];
     final mine = {for (final t in m.tasks) t['session']};
     final others = m.sessions.where((x) => !mine.contains(x['id'])).length;
     final rows = [
@@ -118,7 +120,7 @@ class _Computer extends StatelessWidget {
             onTap: onOpen,
           ),
       ],
-      for (final t in tasks) TaskRow(m, t),
+      for (final t in tasks) TaskRow(m, t, queue: models),
       for (final t in done.take(3)) TaskRow(m, t),
       if (all && others > 0)
         ListTile(

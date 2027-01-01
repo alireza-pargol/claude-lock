@@ -70,6 +70,7 @@ class Config:
     # failover: other Throne profiles to try when the pinned one stays down
     failover_profiles: list = field(default_factory=list)
     failover_after: int = 60                  # seconds down before switching
+    smart_route: bool = False                 # measure the profiles all the time, and after a drop go to the healthiest
 
     # exit check: where Claude's traffic really comes out (Cloudflare trace through the proxy)
     exit_check_url: str = "https://claude.ai/cdn-cgi/trace"
