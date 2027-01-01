@@ -340,7 +340,16 @@ class FakePicker extends Picker {
 
 class FakeChecks extends PhoneChecks {
   static final List<String> opened = [];
-  const FakeChecks({this.all, this.error, this.apps = const [], this.vpn = true, this.result = Leak.safe, this.country = 'DE'});
+  const FakeChecks({this.all, this.error, this.apps = const [], this.vpn = true, this.result = Leak.safe, this.country = 'DE', this.goes});
+  final Way? goes;
+  @override
+  Future<Way?> way() async => goes;
+  @override
+  Future<String> ownVpn(String package) async {
+    opened.add('own:$package');
+    return package == 'throne' ? 'on' : 'opened';
+  }
+
   final List<VpnApp> apps;
   final bool? all;
   final String? error; // why claude.ai is not reached

@@ -19,6 +19,7 @@ class ComputerModel extends ChangeNotifier {
   Map<String, dynamic>? usage; // tokens per day and project; null from a computer that does not count them
   Map taskLine = const {}; // tasks for projects (1.8.0 and later); empty when there are none
   List<Map>? myPrompts; // ready-made ones of your own (1.9.0 and later); null: not asked yet
+  String? openStep; // the first step of its Tailscale setup that is not done
   List<Map> events = [];
   List<Map>? profiles;
   List<Map> devices = [];
@@ -31,7 +32,7 @@ class ComputerModel extends ChangeNotifier {
   /// What the user just asked for, shown at once while the computer works on it.
   final Map<String, Object?> _wanted = {};
   Timer? _timer;
-  DateTime _slowAt = DateTime(2000);
+  DateTime _slowAt = DateTime(2000), _wayAt = DateTime(2000);
   String? _lastHost;
   bool _polling = false, _gone = false;
 
@@ -80,6 +81,10 @@ class ComputerModel extends ChangeNotifier {
         }
       }
       _tell();
+      if (all || DateTime.now().difference(_wayAt).inSeconds > 60) {
+        _wayAt = DateTime.now();
+        await _learnWay();
+      }
       if (all || front && DateTime.now().difference(_slowAt).inSeconds > 60) {
         _slowAt = DateTime.now();
         hist = (await api.get('/v1/history')) as Map<String, dynamic>;
@@ -101,6 +106,24 @@ class ComputerModel extends ChangeNotifier {
       _tell();
     } finally {
       _polling = false;
+    }
+  }
+
+  /// Whether this phone can go out through it: kept, because it is needed when the computer cannot be asked.
+  Future<void> _learnWay() async {
+    try {
+      final t = await api.get('/v1/tailscale') as Map;
+      final steps = (t['steps'] as List? ?? const []).cast<Map>();
+      openStep = steps.where((x) => x['done'] != true && x['key'] != 'phone').firstOrNull?['title'] as String?;
+      final ready = t['exit'] == true && t['offered'] == true && steps.every((x) => x['key'] != 'allow' || x['done'] == true);
+      final node = ready ? '${t['name'] ?? ''}' : '';
+      if (node != computer.node) {
+        computer.node = node;
+        onSaved?.call();
+      }
+      _tell();
+    } on ApiError catch (_) {
+      // an older computer, or it is gone this moment: what is known stays
     }
   }
 

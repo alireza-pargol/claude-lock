@@ -297,10 +297,14 @@ phone → Go out through the computer* checks each step, up to where Claude real
 - Everything on the phone then takes that way, Telegram and browser included, and the computer has to stay on. When
   it is gone, or its route does not get anywhere, the phone says so by itself (Android, with *Watch in the background*
   on): *Use my own internet* in that notification switches Tailscale's exit node off, and *Go through …* switches it
-  on again when the computer is back. Both buttons are also under *This phone*. On an iPhone: *Exit node → None* in
+  on again when the computer is back. On an iPhone: *Exit node → None* in
   Tailscale. With its own internet the phone's Claude is no longer behind the computer's route, so use your own VPN
   app for it.
-- **On your own internet** the app keeps working: Tailscale still carries what goes to your computers, so sessions, tasks
+- **This phone goes out through** (*This phone*, Android) changes the way with one tap: *My own VPN*, any of your computers, or
+  *No VPN*. Throne for Android is switched on from there; any other VPN app opens, and you connect in it. On your own VPN Tailscale is
+  off: at home the computers are still reached over the Wi-Fi, if that app lets local addresses pass, and away from home
+  they are not. A computer can be chosen when its Tailscale list is complete, up to *Allowed in Tailscale's console*.
+- With *No VPN* the app keeps working: Tailscale still carries what goes to your computers, so sessions, tasks
   and approvals go on. *This phone* says so, and names the country the Claude app on the phone would leave from.
 - When Throne on the computer is closed, Claude stays blocked on the phone too. Other sites go on, through the
   computer's plain internet: what is blocked on that connection does not open on the phone either.
@@ -653,7 +657,7 @@ claudelock/changes.py    what is changed in a project: show, commit, put back, u
 claudelock/prompts.py    ready-made prompts of your own
 mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
 mobile/lib/session.dart  one session, live; asks.dart: questions and approvals; guard.dart: fingerprint or PIN
-mobile/lib/fleet.dart    all computers on one screen
+mobile/lib/fleet.dart    all computers on one screen; way.dart: which way the phone goes out
 mobile/lib/              its screens: overview, sessions, control, phone (the guide), pair, main (tabs, More)
 ```
 

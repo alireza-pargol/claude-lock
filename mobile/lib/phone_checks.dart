@@ -16,6 +16,9 @@ class VpnApp {
   final String name, package;
 }
 
+/// How the phone goes out: a VPN is on, it is Tailscale, it takes everything, and the computer it was last sent through.
+typedef Way = ({bool vpn, bool tailscale, bool all, String via});
+
 enum Leak { safe, leaks, vpnOn, noNetwork }
 
 class PhoneChecks {
@@ -103,7 +106,20 @@ class PhoneChecks {
     }
   }
 
-  /// Changes Tailscale's exit node; an empty [node] is the phone's own internet. False: Tailscale did not do it.
+  /// Null: this phone does not tell (iOS).
+  Future<Way?> way() async {
+    try {
+      final m = await _system.invokeMapMethod<String, Object>('way');
+      return m == null ? null : (vpn: m['vpn'] == true, tailscale: m['tailscale'] == true, all: m['all'] == true, via: '${m['via'] ?? ''}');
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// The phone's own VPN app takes over from Tailscale: "on", "opened" (the rest is done there) or "" (it did not).
+  Future<String> ownVpn(String package) async => await _system.invokeMethod<String>('ownVpn', package) ?? '';
+
+  /// Switches Tailscale on if it is off, and changes its exit node; an empty [node] is the phone's own internet. False: Tailscale did not do it.
   Future<bool> exitNode(String node) async {
     try {
       return await _system.invokeMethod<bool>('exitNode', node) ?? false;

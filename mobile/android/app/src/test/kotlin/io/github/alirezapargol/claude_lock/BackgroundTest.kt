@@ -76,6 +76,8 @@ class BackgroundTest {
         Vault.key = { SecretKeySpec(ByteArray(16) { 7 }, "AES") }
         Way.look = { Way.Look.OWN }
         Way.through = { false }
+        Way.on = { true }
+        Way.patience = 20_000
         WatchService.sure = 50
     }
 
@@ -188,6 +190,30 @@ class BackgroundTest {
         until("back replaces down") { "Claude route is back" in shown() && "Claude route down" !in shown() }
         until("it goes on from there") { asked.any { "since=1002.25" in it } }
         s.destroy()
+    }
+
+    @Test
+    fun tailscaleTakesOverFirst() {
+        val did = CopyOnWriteArrayList<String>()
+        val on = AtomicBoolean(false)
+        val through = AtomicBoolean(false)
+        Way.on = { on.get() }
+        Way.through = { through.get() }
+        Way.connect = { did += "connect"; on.set(true) }
+        Way.choose = { _, node, _ -> did += "node $node"; through.set(node.isNotEmpty()) }
+        assertTrue(Way.switch(app, "desk-node"))
+        assertEquals("on first, then the computer", listOf("connect", "node desk-node"), did.toList())
+        assertEquals("desk-node", Vault.via(app))
+        assertTrue(Way.switch(app, "laptop-node"))
+        assertEquals("it is on already", listOf("connect", "node desk-node", "node laptop-node"), did.toList())
+        assertEquals("laptop-node", Vault.via(app))
+        on.set(false)
+        through.set(false)
+        Way.connect = { }
+        Way.patience = 300
+        assertFalse("it never came up", Way.switch(app, "desk-node"))
+        assertEquals("laptop-node", Vault.via(app))
+        assertEquals("no such app", "", Way.own(app, "not.there"))
     }
 
     @Test

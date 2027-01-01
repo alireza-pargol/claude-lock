@@ -14,6 +14,7 @@ class Computer {
     required this.token,
     required this.fingerprint,
     this.lastHost,
+    this.node = '',
   });
 
   final String deviceId; // our id on that computer
@@ -23,6 +24,7 @@ class Computer {
   String token; // kept in secure storage, never in plain preferences
   String fingerprint; // sha256 of the computer's certificate
   String? lastHost; // the address that answered last time
+  String node; // what Tailscale calls it, when it lets this phone out through it; known also while it cannot be asked
 
   Map<String, dynamic> toJson() => {
         'deviceId': deviceId,
@@ -31,6 +33,7 @@ class Computer {
         'port': port,
         'fingerprint': fingerprint,
         'lastHost': lastHost,
+        'node': node,
       };
 
   static Computer fromJson(Map<String, dynamic> j, String token) => Computer(
@@ -41,6 +44,7 @@ class Computer {
         token: token,
         fingerprint: j['fingerprint'],
         lastHost: j['lastHost'],
+        node: j['node'] ?? '',
       );
 
   /// claudelock://pair?v=1&n=host&h=ip1,ip2&p=8743&t=TOKEN&f=FINGERPRINT&d=DEVICE
@@ -77,11 +81,17 @@ class Api {
 
   HttpClient get _client => _http ??= _newClient();
 
+  bool _stranger = false; // somebody else's certificate was shown, not only a connection that broke off
+
   HttpClient _newClient() => HttpClient(context: SecurityContext(withTrustedRoots: false))
     ..connectionTimeout = const Duration(seconds: 6)
     ..idleTimeout = const Duration(seconds: 30)
     // The computer's certificate is self-signed; trust exactly the one from the QR code and nothing else.
-    ..badCertificateCallback = (cert, host, port) => sha256.convert(cert.der).toString() == computer.fingerprint;
+    ..badCertificateCallback = (cert, host, port) {
+      final ours = sha256.convert(cert.der).toString() == computer.fingerprint;
+      if (!ours) _stranger = true;
+      return ours;
+    };
 
   void close() {
     _http?.close(force: true);
@@ -120,13 +130,14 @@ class Api {
   Future<Probe> probe(String host) async {
     final c = _newClient();
     final t0 = DateTime.now();
+    _stranger = false;
     try {
       final req = await c.getUrl(uri(host, '/v1/ping')).timeout(const Duration(seconds: 6));
       final res = await req.close().timeout(const Duration(seconds: 6));
       await res.drain<void>();
       return Probe(host, ms: DateTime.now().difference(t0).inMilliseconds);
     } on HandshakeException {
-      return Probe(host, why: 'Another certificate than when you paired');
+      return Probe(host, why: _stranger ? 'Another certificate than when you paired' : 'No answer');
     } catch (e) {
       final s = '$e'.toLowerCase();
       return Probe(host,
@@ -159,7 +170,9 @@ class Api {
   Future<dynamic> _request(String method, String path,
       {Map<String, dynamic>? body, File? file, int size = 0, Duration timeout = const Duration(seconds: 20)}) async {
     Object? lastErr;
+    String? stranger;
     for (final host in _order) {
+      _stranger = false;
       try {
         final req = await _client.openUrl(method, uri(host, path));
         req.headers.set('Authorization', 'Bearer ${computer.token}');
@@ -189,9 +202,10 @@ class Api {
       } on ApiError {
         rethrow;
       } on HandshakeException {
+        // the token was not sent. Another VPN or network may have something else at this address: try the next one
         close();
-        throw ApiError('The computer at $host has a different certificate than when you paired. '
-            'If you reinstalled Claude Lock there, pair again.');
+        if (_stranger) stranger ??= host;
+        lastErr = 'timed out';
       } on TimeoutException {
         close();
         // it has arrived and may still run there: sending it to the next address would do it twice
@@ -201,6 +215,10 @@ class Api {
         lastErr = e; // unreachable at this address: try the next one
         close(); // a broken kept-alive connection must not poison the next try
       }
+    }
+    if (stranger != null) {
+      throw ApiError('The computer at $stranger has a different certificate than when you paired. '
+          'If you reinstalled Claude Lock there, pair again.');
     }
     throw ApiError(_explain(lastErr));
   }
@@ -215,7 +233,7 @@ class Api {
     if (s.contains('refused')) {
       return '$where refused the connection: is Phone access on in Claude Lock on the computer?';
     }
-    if (e is TimeoutException || s.contains('timed out')) {
+    if (s.contains('timeout') || s.contains('timed out')) {
       return '$where did not answer in time. Same network? Outside home use Tailscale on both.';
     }
     return 'Cannot reach $where. Same network? Outside home use Tailscale on both.';

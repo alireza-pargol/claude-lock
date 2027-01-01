@@ -211,8 +211,7 @@ void main() {
     await look(tail(missing: 'allow'), const FakeChecks(all: false, apps: app));
     expect(find.textContaining('Phone → Tailscale: Step allow'), findsOneWidget);
     expect(find.textContaining('Exit node → this computer'), findsOneWidget);
-    expect(find.text('On your own internet'), findsOneWidget, reason: 'reached, so nothing is broken');
-    expect(find.text('Go through desk'), findsNothing, reason: 'a step at the computer is still open');
+    expect(find.text('On your plain internet'), findsOneWidget, reason: 'reached, so nothing is broken');
     await shoot(t, 'phone-through-open');
     await look(tail(), const FakeChecks(all: true, apps: app));
     expect(find.textContaining('like on the computer'), findsOneWidget);
@@ -222,32 +221,14 @@ void main() {
     await t.tap(find.text('Open Tailscale'));
     await t.pumpAndSettle();
     expect(FakeChecks.opened, [tailscaleApp]);
-    await t.tap(find.text('Use my own internet'));
-    await t.pumpAndSettle();
-    expect(FakeChecks.opened.last, 'exit:');
-    expect(find.textContaining('The computer is still connected'), findsOneWidget);
-    await look(tail(), const FakeChecks(all: false, apps: app));
-    await t.tap(find.text('Go through the computer'));
-    await t.pumpAndSettle();
-    expect(FakeChecks.opened.last, 'exit:desk');
     // that was wished for: no alarm, and it says what works and what does not
     await look(tail(), const FakeChecks(all: false, apps: app, country: 'IR'));
     expect(find.text('Wrong country'), findsNothing);
     expect(find.textContaining('desk is connected'), findsOneWidget);
     expect(find.textContaining('it would leave from IR, a blocked region'), findsOneWidget);
     await shoot(t, 'phone-own-internet');
-    await t.tap(find.text('Go through desk'));
-    await t.pumpAndSettle();
-    expect(FakeChecks.opened.last, 'exit:desk');
     await look(null, const FakeChecks(all: false, apps: app, country: 'IR'), fails: ApiError('No answer'));
     expect(find.text('Wrong country'), findsOneWidget, reason: 'the computer is not reached either');
-    await look(tail(name: 'stuck'), const FakeChecks(all: false, apps: app));
-    await t.tap(find.text('Go through the computer'));
-    await t.pumpAndSettle();
-    expect(find.textContaining('Tailscale did not switch'), findsOneWidget);
-    await t.pumpAndSettle(const Duration(seconds: 5));
-    await look(tail(name: ''), const FakeChecks(all: false, apps: app));
-    expect(find.text('Go through the computer'), findsNothing);
     for (final (says, down) in [(tail(missing: 'tun'), false), (tail(), true)]) {
       await look(says, const FakeChecks(all: true, apps: app, error: 'Connection refused'), down: down);
       expect(find.textContaining('does not take this phone along'), findsOneWidget);
@@ -261,7 +242,6 @@ void main() {
     expect(find.text('Only reaching it, for now'), findsOneWidget);
     await look(null, const FakeChecks(all: true, apps: app, error: 'No answer in time'), fails: ApiError('No answer'));
     expect(find.textContaining('The computer is gone'), findsOneWidget);
-    expect(find.text('Use my own internet'), findsOneWidget);
     await shoot(t, 'phone-through-gone');
   });
 

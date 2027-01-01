@@ -63,3 +63,11 @@ Built. Tried with one Android phone and two real Linux computers; giving tasks t
   task and notification says which computer it is about.
 - The phone on its own internet is no alarm while Tailscale still reaches the computer: the app says what works and what
   does not, and one button goes through the computer again.
+
+## 6. The phone's way out, with one tap (1.12.0)
+
+Built. Tried on a real Android phone with Throne and one computer; choosing between two computers by the automated tests only.
+
+- *This phone goes out through*: its own VPN app, any of the computers, or no VPN. Throne for Android is switched on from there,
+  other VPN apps open. Tailscale comes back by itself when a computer is chosen.
+- An address where another network answers is passed over, and only a wrong certificate is called one.

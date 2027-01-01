@@ -229,6 +229,44 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  test('an address where something else answers is passed over; only a wrong certificate is called one', () async {
+    final dir = Directory.systemTemp.createTempSync('claude-lock-tls');
+    Future<(SecurityContext, String)> cert(String n) async {
+      final key = '${dir.path}/$n.k', c = '${dir.path}/$n.c';
+      Process.runSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=$n', '-keyout', key, '-out', c]);
+      final p = Process.runSync('openssl', ['x509', '-in', c, '-noout', '-fingerprint', '-sha256']).stdout as String;
+      return (SecurityContext()..useCertificateChain(c)..usePrivateKey(key), p.split('=').last.trim().replaceAll(':', '').toLowerCase());
+    }
+
+    final (mine, print) = await cert('mine');
+    final (other, _) = await cert('other');
+    final srv = await HttpServer.bindSecure('127.0.0.1', 0, mine);
+    srv.listen((r) => (r.response..write('{"ok":true}')).close());
+    final seen = <String>[];
+    final wrong = await HttpServer.bindSecure('127.0.0.2', srv.port, other);
+    wrong.listen((r) => seen.add('${r.headers['authorization']}'));
+    final broken = await ServerSocket.bind('127.0.0.3', srv.port); // a VPN that takes the connection and drops it
+    broken.listen((s) => s.destroy());
+    Future<Object?> ask(List<String> hosts) => HttpOverrides.runZoned(() async {
+          final api = Api(Computer(deviceId: 'd', name: 'desk', hosts: hosts, port: srv.port, token: 't', fingerprint: print));
+          try {
+            return await api.get('/v1/status');
+          } on ApiError catch (e) {
+            return e.message;
+          } finally {
+            api.close();
+          }
+        }, createHttpClient: (c) => _RealHttp().createHttpClient(c));
+    expect(await ask(['127.0.0.3', '127.0.0.2', '127.0.0.1']), {'ok': true});
+    expect(await ask(['127.0.0.3']), isNot(contains('certificate')));
+    expect(await ask(['127.0.0.3', '127.0.0.2']), contains('127.0.0.2 has a different certificate'));
+    expect(seen, isEmpty, reason: 'the token never left for a stranger');
+    await srv.close(force: true);
+    await wrong.close(force: true);
+    await broken.close();
+    dir.deleteSync(recursive: true);
+  });
+
   testWidgets('a question is answered inside the conversation', (t) async {
     final api = await conversation(t, now: {'status': 'waiting', 'asks': [question()]}, b: Brightness.dark);
     expect(find.text('Waiting for you'), findsOneWidget);

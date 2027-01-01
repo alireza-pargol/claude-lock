@@ -54,6 +54,14 @@ class MainActivity : FlutterFragmentActivity() {
                         runOnUiThread { result.success(done) }
                     }
                 }
+                "way" -> result.success(mapOf("vpn" to Way.vpns(this).isNotEmpty(), "tailscale" to Way.on(this), "all" to Way.through(this), "via" to Vault.via(this)))
+                "ownVpn" -> {
+                    val app = call.arguments as String
+                    thread {
+                        val r = runCatching { Way.own(this, app) }.getOrDefault("")
+                        runOnUiThread { result.success(r) }
+                    }
+                }
                 "hasNetwork" -> result.success(networks().any {
                     !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 })

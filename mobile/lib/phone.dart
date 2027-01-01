@@ -5,18 +5,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'model.dart';
 import 'phone_checks.dart';
 import 'store.dart';
 import 'through.dart';
+import 'way.dart';
 import 'widgets.dart';
 
 class PhoneTab extends StatefulWidget {
-  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit, this.computerIp, this.routeDown = false, this.api, this.name = 'the computer'});
+  const PhoneTab({super.key, this.checks = const PhoneChecks(), this.computerExit, this.computerIp, this.routeDown = false, this.api, this.name = 'the computer', this.models = const []});
   final PhoneChecks checks;
   final String? computerExit, computerIp; // the country and address Claude leaves from on the paired computer
   final bool routeDown; // Claude's route on that computer is down
   final Api? api; // that computer; null when none is paired
   final String name; // what this phone calls it
+  final List<ComputerModel> models; // every paired computer: each can be the way out
   @override
   State<PhoneTab> createState() => _PhoneTabState();
 }
@@ -50,13 +53,6 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
     super.didUpdateWidget(old);
     if (old.api != widget.api) through = null; // that was about the other computer
   }
-
-  Future<void> _goThrough() => _step('go', () async {
-        await switchWay(context, widget.checks, '${through!.computer!['name']}');
-        if (!mounted) return;
-        setState(() => turn++);
-        await _all();
-      });
 
   @override
   void dispose() {
@@ -103,8 +99,25 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _all() => Future.wait([
-        _step('main', () async => main = await widget.checks.exit('claude.ai')),
+  /// Just switched: the new way needs a moment, and a look from before says nothing about it.
+  Future<void> _settle() async {
+    while (mounted && (running.contains('main') || running.contains('vpn'))) {
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    if (mounted) await _all(tries: 6);
+  }
+
+  Future<Exit> _exit(int tries) async {
+    var e = await widget.checks.exit('claude.ai');
+    for (var n = 1; n < tries && !e.reached && mounted; n++) {
+      await Future.delayed(const Duration(milliseconds: 1500));
+      e = await widget.checks.exit('claude.ai');
+    }
+    return e;
+  }
+
+  Future<void> _all({int tries = 1}) => Future.wait([
+        _step('main', () async => main = await _exit(tries)),
         _step('vpn', () async {
           vpn = await widget.checks.vpnOn();
           carriesAll = await widget.checks.carriesAll();
@@ -149,22 +162,20 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
     final e = main, busy = running.contains('main'), bad = _blocked(e?.country);
     final other = widget.computerExit, around = vpn == true && carriesAll == false;
     // Tailscale reaches the computer and the phone goes out by itself: that is a choice, not a fault
-    final own = around && through?.reached == true, canGo = own && through!.canGo;
+    final own = around && through?.reached == true;
     final level = busy || e == null ? 'busy' : own ? 'warn' : !e.reached || bad ? 'bad' : vpn == false || carriesAll == false ? 'warn' : 'ok';
     return RefreshIndicator(
       onRefresh: _all,
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
         StatusHero(
-          action: canGo
-              ? HeroButton('Go through ${widget.name}', Icons.alt_route_rounded, running.contains('go') ? null : _goThrough)
-              : (vpn == false || around) && widget.checks.canOpenVpn
+          action: (vpn == false || around && !own) && widget.checks.canOpenVpn
               ? HeroButton('Open my VPN app', Icons.power_settings_new_rounded, running.contains('open') ? null : _openVpn)
               : null,
           level: level,
           title: busy || e == null
               ? 'Checking…'
               : own
-              ? 'On your own internet'
+              ? 'On your plain internet'
               : !e.reached
                   ? 'No route'
                   : bad
@@ -180,7 +191,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
               ? '${widget.name} is connected: its sessions, tasks and approvals work from here.\n\n'
                   'Only the Claude app on this phone is not behind its route: '
                   '${!e.reached ? 'claude.ai does not answer here' : 'it would leave from ${e.country ?? 'your real address'}${bad ? ', a blocked region' : ''}'}. '
-                  '${canGo ? 'To use it, go through ${widget.name}.' : 'For that you need your VPN app, and Android then switches Tailscale off: one VPN at a time.'}'
+                  'To use it, choose your own VPN or a computer below.'
               : !e.reached
                   ? 'claude.ai cannot be reached from this phone: ${e.error}'
                   : bad
@@ -199,6 +210,11 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
         const SizedBox(height: 14),
         FilledButton.tonalIcon(
             onPressed: running.isEmpty ? _all : null, icon: const Icon(Icons.refresh_rounded), label: const Text('Check again')),
+        if (widget.models.isNotEmpty && widget.checks.canOpenVpn) WayChooser(models: widget.models, checks: widget.checks, changed: () async {
+          if (!mounted) return;
+          await _settle();
+          if (mounted) setState(() => turn++);
+        }),
         if (widget.api != null) ThroughComputer(api: widget.api!, checks: widget.checks, exitIp: widget.computerIp, routeDown: widget.routeDown, turn: turn,
             found: (s) => mounted ? setState(() => through = s) : null, changed: _all),
         const Section(

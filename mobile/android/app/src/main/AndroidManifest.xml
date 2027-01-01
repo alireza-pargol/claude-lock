@@ -105,5 +105,6 @@
         </intent>
         <!-- by name too: some phones (Xiaomi) hide the list of apps -->
         <package android:name="com.tailscale.ipn"/>
+        <package android:name="com.nb4a.throne"/>
     </queries>
 </manifest>

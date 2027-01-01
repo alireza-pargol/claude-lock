@@ -28,6 +28,8 @@ object Way {
 
     internal var look: (Context) -> Look = ::lookNow // tests have no networks
     internal var choose: (Context, String, Boolean) -> Unit = ::tellTailscale
+    internal var on: (Context) -> Boolean = { c -> tailscale(c) != null }
+    internal var connect: (Context) -> Unit = ::startTailscale
     internal var through: (Context) -> Boolean = { c -> tailscale(c)?.let(::carriesAll) == true }
 
     private fun cm(c: Context) = c.getSystemService(ConnectivityManager::class.java)
@@ -108,17 +110,55 @@ object Way {
 
     /** Changes the way and waits until it is changed. Not on the main thread. */
     fun switch(c: Context, node: String): Boolean {
-        val on = node.isNotEmpty()
-        if (!on) lan(c)?.let { Vault.lan(c, it) }
-        choose(c, node, Vault.lan(c))
+        val all = node.isNotEmpty()
         val end = System.currentTimeMillis() + patience
+        if (!on(c)) { // the phone's own VPN app is on, or none: Tailscale takes over
+            connect(c)
+            while (!on(c)) {
+                if (System.currentTimeMillis() > end) return false
+                Thread.sleep(300)
+            }
+        }
+        if (!all) lan(c)?.let { Vault.lan(c, it) }
+        val other = all && through(c) // from one computer to another: the routes look the same before and after
+        choose(c, node, Vault.lan(c))
+        if (other) Thread.sleep(minOf(2_000, patience))
+        var again = System.currentTimeMillis() + 5_000
         while (System.currentTimeMillis() < end) {
-            if (through(c) == on) {
-                if (on) Vault.via(c, node)
+            if (on(c) && through(c) == all) {
+                if (all) Vault.via(c, node)
                 return true
+            }
+            if (System.currentTimeMillis() > again) { // just started, it may have missed the first one
+                choose(c, node, Vault.lan(c))
+                again += 5_000
             }
             Thread.sleep(300)
         }
         return false
+    }
+
+    private fun startTailscale(c: Context) = c.sendBroadcast(
+        Intent("com.tailscale.ipn.CONNECT_VPN").setClassName(TAILSCALE, "$TAILSCALE.IPNReceiver").addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+
+    /** Throne for Android has a door for shortcuts that only ever switches it on. */
+    private const val THRONE_ON = "io.nekohasekai.sagernet.ui.QuickEnableShortcut"
+
+    /** The phone's own VPN app takes over. "on", "opened": the user has to connect in there, or "": it did not.
+     * Called with the app on screen, not on the main thread. */
+    fun own(c: Context, app: String): String {
+        val door = Intent().setClassName(app, THRONE_ON).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (c.packageManager.resolveActivity(door, 0)?.activityInfo?.exported != true) {
+            val open = c.packageManager.getLaunchIntentForPackage(app) ?: return ""
+            c.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return "opened"
+        }
+        c.startActivity(door)
+        val end = System.currentTimeMillis() + patience
+        while (System.currentTimeMillis() < end) {
+            if (!on(c) && vpns(c).any(::carriesAll)) return "on"
+            Thread.sleep(300)
+        }
+        return ""
     }
 }
