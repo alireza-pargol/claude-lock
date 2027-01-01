@@ -19,7 +19,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from . import __version__  # noqa: E402
 from . import config  # noqa: E402
 from .config import CONFIG_FILE  # noqa: E402
-from . import remote, review, routes, sessions, system, tailnet, tasks, usage  # noqa: E402
+from . import helptext, remote, review, routes, sessions, system, tailnet, tasks, usage  # noqa: E402
 from . import traymenu  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
 from .system import OpError  # noqa: E402
@@ -99,6 +99,8 @@ CSS = """
 .stat.warn .stat-value { color: #c88800; }
 .stat.bad .stat-value { color: #e01b24; }
 .axis { font-size: 0.78em; opacity: 0.55; font-feature-settings: "tnum"; }
+.help { font-weight: 800; opacity: 0.75; min-width: 26px; min-height: 26px; padding: 0; border: 1.5px solid alpha(currentColor, 0.45); }
+.help:hover { opacity: 1; }
 .legend-dot { border-radius: 99px; min-width: 8px; min-height: 8px; }
 """
 
@@ -340,6 +342,53 @@ def stat_tile(label: str) -> tuple[Gtk.Widget, Gtk.Label]:
     return box, v
 
 
+def open_link(win: Gtk.Widget, url: str) -> None:
+    Gtk.UriLauncher(uri=url).launch(win.get_root(), None, None)
+
+
+class HelpDialog(Adw.Dialog):
+    """What a section is, what it shows, what its switches do."""
+
+    def __init__(self, key: str):
+        t = helptext.TOPICS[key]
+        super().__init__(title=t["title"], content_width=460)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=8, margin_bottom=24, margin_start=20, margin_end=20)
+        box.append(Gtk.Label(label=t["what"], wrap=True, xalign=0))
+        if t["items"]:
+            g = Adw.PreferencesGroup()
+            for name, text in t["items"]:
+                g.add(Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=GLib.markup_escape_text(text)))
+            box.append(g)
+        more = Gtk.Button(label="Read more in the guide", halign=Gtk.Align.CENTER)
+        more.add_css_class("pill")
+        more.connect("clicked", lambda b: open_link(b, helptext.doc_url(key)))
+        box.append(more)
+        tv.set_content(Gtk.ScrolledWindow(child=box, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        self.set_child(tv)
+
+
+def help_button(key: str) -> Gtk.Button:
+    text = f"What is this? {helptext.TOPICS[key]['title']}"
+    b = Gtk.Button(label="?", valign=Gtk.Align.CENTER, tooltip_text=text)
+    b.update_property([Gtk.AccessibleProperty.LABEL], [text])
+    b.add_css_class("flat")
+    b.add_css_class("circular")
+    b.add_css_class("help")
+    b.connect("clicked", lambda b: HelpDialog(key).present(b))
+    return b
+
+
+def helped(g: Adw.PreferencesGroup, key: str, *suffix: Gtk.Widget) -> Adw.PreferencesGroup:
+    """The group with its "?" at the right end of the title, after its own buttons."""
+    box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+    for w in (*suffix, help_button(key)):
+        box.append(w)
+    g.set_header_suffix(box)
+    return g
+
+
 class ProfileDialog(Adw.Dialog):
     def __init__(self, ctl: Controller, current: int, on_pick):
         super().__init__(title="Choose a profile", content_width=460, content_height=620)
@@ -436,6 +485,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         menu.append("Check exit IP now", "win.exit")
         menu.append("Open config file", "win.config")
         menu.append("Watchdog log", "win.journal")
+        menu.append("Quick start and guide", "win.guide")
         menu.append("About Claude Lock", "win.about")
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True))
         tv.add_top_bar(hb)
@@ -449,6 +499,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
                          ("config", lambda *_: self.open_config()),
                          ("exit", lambda *_: self.act(self.ctl.check_exit_msg)),
                          ("journal", lambda *_: self.open_journal()),
+                         ("guide", lambda *_: open_link(self, helptext.QUICK_START)),
                          ("about", lambda *_: self.about())):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", cb)
@@ -508,6 +559,9 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         top.append(texts)
         self.hero_spin = Gtk.Spinner(valign=Gtk.Align.START)
         top.append(self.hero_spin)
+        about = help_button("status")
+        about.set_valign(Gtk.Align.START)
+        top.append(about)
         self.hero.append(top)
         self.b_connect = Gtk.Button(label="Connect", visible=False, hexpand=True)
         self.b_connect.add_css_class("pill")
@@ -521,7 +575,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         return self.hero
 
     def build_protection(self) -> Gtk.Widget:
-        g = Adw.PreferencesGroup(title="Protection")
+        g = helped(Adw.PreferencesGroup(title="Protection"), "protection")
         self.sw_lock = Adw.SwitchRow(title="Claude lock",
                                      subtitle="Pin Claude to one Throne profile, block direct access, pause sessions when it drops")
         self.sw_lock.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
@@ -553,7 +607,6 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
 
     def build_sessions(self) -> Gtk.Widget:
         self.g_sessions = Adw.PreferencesGroup(title="Claude sessions")
-        hdr = Gtk.Box(spacing=6)
         self.b_freeze = Gtk.Button(label="Freeze all", valign=Gtk.Align.CENTER)
         self.b_freeze.add_css_class("flat")
         self.b_freeze.connect("clicked", lambda *_: self.toggle_freeze())
@@ -561,9 +614,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         kill.add_css_class("flat")
         kill.add_css_class("error")
         kill.connect("clicked", lambda *_: self.confirm_kill())
-        hdr.append(self.b_freeze)
-        hdr.append(kill)
-        self.g_sessions.set_header_suffix(hdr)
+        helped(self.g_sessions, "sessions", self.b_freeze, kill)
         self.session_rows: list = []
         self.session_key = None
         self.g_interrupted = Adw.PreferencesGroup(title="Interrupted",
@@ -575,15 +626,13 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.b_dismiss_all = Gtk.Button(label="Dismiss all", valign=Gtk.Align.CENTER)
         self.b_dismiss_all.add_css_class("flat")
         self.b_dismiss_all.connect("clicked", lambda *_: self.confirm_dismiss())
-        both = Gtk.Box(spacing=4)
-        both.append(self.b_dismiss_all)
-        both.append(self.b_resume_all)
-        self.g_interrupted.set_header_suffix(both)
+        helped(self.g_interrupted, "interrupted", self.b_dismiss_all, self.b_resume_all)
         self.int_rows: list = []
         self.int_key = None
         self.g_prompts = Adw.PreferencesGroup(
             title="Waiting for your approval",
             description="A session asks before it goes on. Answer here, on the phone or in Telegram.")
+        helped(self.g_prompts, "approvals")
         self.g_prompts.set_visible(False)
         self.prompt_rows: list = []
         self.prompt_key = None
@@ -594,7 +643,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         return box
 
     def build_smart(self) -> Gtk.Widget:
-        g = Adw.PreferencesGroup(title="When the route drops")
+        g = helped(Adw.PreferencesGroup(title="When the route drops"), "drop")
         self.row_drop = Adw.ComboRow(title="Action", model=Gtk.StringList.new(
             ["Freeze, then continue", "Kill, then reopen"]))
         self.row_drop.add_prefix(Gtk.Image(icon_name="media-playback-pause-symbolic"))
@@ -647,6 +696,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Token saver", description="A mod for Claude Code in the terminal, the desktop "
                                                                   "app's Code tab and VS Code: rarely used tools load on "
                                                                   "demand, long conversations compact between tasks")
+        helped(g, "tokens")
         self.sw_tok = Adw.SwitchRow(title="Token saver")
         self.sw_tok.add_prefix(Gtk.Image(icon_name="power-profile-power-saver-symbolic"))
         self.sw_tok.connect("notify::active", self.on_tokens)
@@ -705,6 +755,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Learning", description="A mod for Claude Code: it learns your corrections and "
                                                                "preferences from each session and opens every new "
                                                                "conversation with them")
+        helped(g, "learn")
         self.sw_learn = Adw.SwitchRow(title="Learning")
         self.sw_learn.add_prefix(Gtk.Image(icon_name="emblem-favorite-symbolic"))
         self.sw_learn.connect("notify::active", self.on_learn)
@@ -776,7 +827,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
 
     def build_stability(self) -> Gtk.Widget:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
-        self.g_stab = Adw.PreferencesGroup(title="Stability", description="Last 24 hours")
+        self.g_stab = helped(Adw.PreferencesGroup(title="Stability", description="Last 24 hours"), "stability")
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         tiles = Gtk.Box(spacing=8, homogeneous=True)
         self.st_tiles = {}
@@ -818,7 +869,8 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.g_stab.add(inner)
         outer.append(self.g_stab)
 
-        self.g_profiles = Adw.PreferencesGroup(title="Profiles", description="Uptime of each profile Claude used")
+        self.g_profiles = helped(
+            Adw.PreferencesGroup(title="Profiles", description="Uptime of each profile Claude used"), "profiles")
         self.g_profiles.set_visible(False)
         outer.append(self.g_profiles)
         self.stab_rows: list = []
@@ -827,7 +879,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
 
     def build_usage(self) -> Gtk.Widget:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.g_usage = Adw.PreferencesGroup(title="Token use", description="Counting…")
+        self.g_usage = helped(Adw.PreferencesGroup(title="Token use", description="Counting…"), "usage")
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         card.add_css_class("card")
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
@@ -883,6 +935,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.g_phone = Adw.PreferencesGroup(title="Phone",
                                             description="Watch and control this lock from the Claude Lock app on your "
                                                         "phone. Direct and encrypted: no cloud, no website.")
+        helped(self.g_phone, "phone")
         self.sw_phone = Adw.SwitchRow(title="Phone access")
         self.sw_phone.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
         self.sw_phone.connect("notify::active", self.on_phone)
@@ -959,10 +1012,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         halt.connect("clicked", lambda *_: (halt.set_sensitive(False), self.act(self.ctl.tasks_stop)))
         rest = Gtk.Button(label="Pause", valign=Gtk.Align.CENTER, visible=False)
         rest.connect("clicked", lambda *_: (rest.set_sensitive(False), self.act(self.ctl.tasks_pause, not have["paused"])))
-        both = Gtk.Box(spacing=8)
-        both.append(rest)
-        both.append(halt)
-        g_line.set_header_suffix(both)
+        helped(g_line, "tasks", rest, halt)
         g_dirs = Adw.PreferencesGroup(title="Look for projects in", description="The folders you trust in Claude Code are always searched. "
                                       "A project outside them has to be trusted once: start Claude there")
         add = Gtk.Button(label="Add folder", valign=Gtk.Align.CENTER)
@@ -1082,7 +1132,9 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
     def tailscale_dialog(self):
         dlg = Adw.Dialog(title=tailnet.TITLE, content_width=480, content_height=720)   # the steps arrive later: it would open too small
         tv = Adw.ToolbarView()
-        tv.add_top_bar(Adw.HeaderBar())
+        hb = Adw.HeaderBar()
+        hb.pack_start(help_button("tailscale"))
+        tv.add_top_bar(hb)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=8, margin_bottom=24, margin_start=20, margin_end=20)
         info = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, label="Checking…")
         box.append(info)
@@ -1191,7 +1243,9 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
     def pair_dialog(self):
         dlg = Adw.Dialog(title="Pair a phone", content_width=420)
         tv = Adw.ToolbarView()
-        tv.add_top_bar(Adw.HeaderBar())
+        hb = Adw.HeaderBar()
+        hb.pack_start(help_button("pair"))
+        tv.add_top_bar(hb)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=12, margin_bottom=24,
                       margin_start=24, margin_end=24)
         grp = Adw.PreferencesGroup()
@@ -1249,7 +1303,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
                                  description="Your own bot: alerts on your phone and /cl commands. "
                                              "Create one with @BotFather; the bot stays yours for anything else.")
         self.tg_badge = badge("not set up")
-        g.set_header_suffix(self.tg_badge)
+        helped(g, "telegram", self.tg_badge)
 
         self.r_bot = Adw.ExpanderRow(title="Bot", subtitle="Not set up")
         self.r_bot.add_prefix(Gtk.Image(icon_name="mail-send-symbolic"))
@@ -1299,7 +1353,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         return g
 
     def build_profile(self) -> Gtk.Widget:
-        g = Adw.PreferencesGroup(title="Profile")
+        g = helped(Adw.PreferencesGroup(title="Profile"), "profile")
         self.row_profile = Adw.ActionRow(title="—", activatable=True)
         self.row_profile.add_prefix(Gtk.Image(icon_name="network-vpn-symbolic"))
         self.prof_badges = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
@@ -1320,7 +1374,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         return g
 
     def build_live(self) -> Gtk.Widget:
-        g = Adw.PreferencesGroup(title="Live")
+        g = helped(Adw.PreferencesGroup(title="Live"), "live")
         self.r_proxy = StatusRow("Proxy", "network-transmit-receive-symbolic")
         self.r_traffic = StatusRow("Claude traffic", "mail-send-receive-symbolic")
         self.r_lan = StatusRow("LAN", "network-wired-symbolic")
@@ -1335,7 +1389,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         return g
 
     def build_activity(self) -> Gtk.Widget:
-        self.g_activity = Adw.PreferencesGroup(title="Activity")
+        self.g_activity = helped(Adw.PreferencesGroup(title="Activity"), "activity")
         self.activity_rows: list = []
         return self.g_activity
 
@@ -1469,9 +1523,10 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         self.hero_spin.set_spinning(level == "busy")
         self.hero_spin.set_visible(level == "busy")
 
-        self.b_connect.set_visible(bool(s.connect_label))
+        todo = s.connect_label if s.throne_installed else helptext.GET_THRONE
+        self.b_connect.set_visible(bool(todo))
         self.b_connect.set_sensitive("lock" not in self.intent)
-        self.b_connect.set_label("Connecting…" if self.intent.get("lock") else s.connect_label)
+        self.b_connect.set_label("Connecting…" if self.intent.get("lock") else todo)
 
         while (c := self.chips.get_first_child()) is not None:
             self.chips.remove(c)
@@ -2048,7 +2103,9 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         s = self.snap
         if not s or "lock" in self.intent:
             return
-        if s.profile:
+        if not s.throne_installed:
+            open_link(self, helptext.LINKS["throne"])
+        elif s.profile:
             self.act(self.ctl.lock_on, intent={"lock": True})
         else:
             ProfileDialog(self.ctl, -1, lambda p: self.act(self.ctl.lock_on, intent={"lock": True}, pid=p.id)).present(self)

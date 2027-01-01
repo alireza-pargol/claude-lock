@@ -85,6 +85,7 @@ class _TaskSectionState extends State<TaskSection> {
     final over = l.where((t) => taskOver(t) && !look.contains(t)).toList();
     final paused = m.taskLine['paused'] == true, running = open.where((t) => t['now'] != 'waiting').length;
     return Section(
+      help: 'tasks',
       title: 'Tasks',
       subtitle: [
         if (look.isNotEmpty) '${look.length} to review',
@@ -453,7 +454,7 @@ class _ProjectScreenState extends State<ProjectScreen> {
       appBar: AppBar(title: Text('${widget.project['name']}')),
       body: ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
         if (busy) const LinearProgressIndicator(minHeight: 2),
-        Section(title: 'New task', subtitle: [if (widget.m.several) 'on ${widget.m.computer.name}', shortPath(path)].join(' · '), children: [
+        Section(help: 'new_task', title: 'New task', subtitle: [if (widget.m.several) 'on ${widget.m.computer.name}', shortPath(path)].join(' · '), children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

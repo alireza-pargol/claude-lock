@@ -26,6 +26,8 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} but the code says $v: run scripts/version.sh first"; exit 1
           fi
           cmp claudelock/rules.json mobile/assets/rules.json || { echo "rules differ: run scripts/version.sh"; exit 1; }
+          cmp claudelock/help.json mobile/assets/help.json || { echo "help differs: run scripts/version.sh"; exit 1; }
+          python3 tests/test_docs.py
 
   android:
     needs: version
@@ -110,10 +112,12 @@ jobs:
             **Android**: download `claude-lock-${{ needs.version.outputs.v }}.apk` on the phone and open it.
             The app tells you when a newer version is out.
 
+            **New here?** The [quick start](https://github.com/alireza-pargol/claude-lock/blob/main/docs/start/quick-start.md) has every step.
+
             **iOS**: Apple does not allow installing from a link. The `-unsigned.ipa` (if present) can be
             installed with SideStore / AltStore.
 
             **Linux**: `git pull && ./install.sh` in your claude-lock folder (or `claude-lock update`).
 
-            **Windows**: `claude-lock update`. First time: download the source zip below, unpack it to a folder
-            it can stay in, and double-click `install.cmd`.
+            **Windows**: `claude-lock update`. Installed from a zip: download the source zip below, unpack it over the
+            old folder, and double-click `install.cmd`.

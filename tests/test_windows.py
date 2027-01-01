@@ -1122,6 +1122,9 @@ def desktop_app():
         ok(pressed(op), f"menu: {a}")
     dialogs = []
     QDialog.exec = lambda self: dialogs.append(self) or 1
+    find(w, "What is this? Protection", QToolButton).click()
+    d = dialogs[-1]
+    ok(d.windowTitle() == "Protection" and any("main switch" in x.text() for x in d.findChildren(gui_win.QLabel)), "the ? beside a section explains it")
     w.pick_profile()
     d = dialogs[-1]
     d.search.setText("finl")
@@ -1216,6 +1219,11 @@ def desktop_app():
     demo.proxy = system.ProxyCheck(False, None, 0, "timed out")
     w.show_poll(demo)
     ok(settle() and not w.sw_lock.sw.isEnabled(), "without Throne it says so and stays usable")
+    links: list = []
+    gui_win.QDesktopServices = SimpleNamespace(openUrl=lambda u: links.append(u.toString()))
+    ok(w.hero.go.isVisibleTo(w) and w.hero.go.text() == "Get Throne", "and the big button leads to it")
+    w.hero.go.click()
+    ok(links == [gui_win.helptext.LINKS["throne"]], "its download page")
     w.close()
 
 

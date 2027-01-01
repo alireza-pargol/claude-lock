@@ -18,11 +18,11 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QScrollArea, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, config, remote, review, routes, sessions, system, tailnet, tasks, traymenu, usage
+from . import __version__, config, helptext, remote, review, routes, sessions, system, tailnet, tasks, traymenu, usage
 from .config import CONFIG_FILE, STATE_DIR
 from .core import Controller, Snapshot, _op_busy, events
 from .qt_widgets import (C, DARK, EVENT_ICON, LIGHT, Badge, Combo, DayBars, Expander, Glyph, Group, Hero, Row, Rows, Spin, StatusRow, Stepper,
-                         SwitchRow, UptimeChart, button, icon_button, label, qss, tray_icon)
+                         SwitchRow, UptimeChart, button, help_button, icon_button, label, qss, tray_icon)
 from .system import OpError
 from .winproc import popen_detached
 from .winsys import AUMID, SYS32
@@ -186,7 +186,7 @@ class TailscaleDialog(QDialog):
         if self.group:
             self.v.removeWidget(self.group)
             self.group.deleteLater()
-        self.group = Group("Steps")
+        self.group = Group("Steps", about="tailscale")
         for s in d["steps"]:
             more = [button("Open", lambda _c=False, u=s["url"]: system.open_url(u), "flat")] if s["url"] and s["key"] != "install" else []
             self.group.rows.add(Row(s["title"], s["text"], "", *more, Badge("done", "green") if s["done"] else Badge("to do", "amber")))
@@ -249,7 +249,7 @@ class TasksDialog(QDialog):
         self.halt = button("Stop all", lambda: self.win.act(self.win.ctl.tasks_stop), "red")
         self.rest.hide()
         self.halt.hide()
-        self.line = Group("Tasks", "Given on the phone: Sessions → Task for a project", self.rest, self.halt)
+        self.line = Group("Tasks", "Given on the phone: Sessions → Task for a project", self.rest, self.halt, about="tasks")
         self.dirs = Group("Look for projects in", "The folders you trust in Claude Code are always searched. A project outside them has to "
                           "be trusted once: start Claude there", button("Add folder", self.pick))
         self.v.addWidget(self.line)
@@ -308,7 +308,10 @@ class PairDialog(QDialog):
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 18, 24, 22)
         v.setSpacing(12)
-        v.addWidget(label("Name of the phone", "dim"))
+        top = QHBoxLayout()
+        top.addWidget(label("Name of the phone", "dim"), 1)
+        top.addWidget(help_button("pair"))
+        v.addLayout(top)
         self.name = QLineEdit("My phone", maxLength=60)
         self.name.setAccessibleName("Name of the phone")
         v.addWidget(self.name)
@@ -416,6 +419,7 @@ class Window(traymenu.Actions, QMainWindow):
                          ("Sync from Throne", lambda: self.act(self.ctl.sync)),
                          ("Check exit IP now", lambda: self.act(self.ctl.check_exit_msg)),
                          ("Open config file", self.open_config), ("Watchdog log", self.open_journal),
+                         ("Quick start and guide", lambda: QDesktopServices.openUrl(QUrl(helptext.QUICK_START))),
                          ("About Claude Lock", self.about)):
             a = QAction(text, self)
             a.triggered.connect(lambda _c=False, f=fn: f())
@@ -497,7 +501,7 @@ class Window(traymenu.Actions, QMainWindow):
         return self.hero
 
     def build_protection(self) -> QWidget:
-        g = Group("Protection")
+        g = Group("Protection", about="protection")
         self.sw_lock = g.rows.add(SwitchRow("Claude lock", self.LOCK_SUB, "lock", self.on_lock))
         self.sw_wifi = g.rows.add(SwitchRow("Wi-Fi only", "", "wifi", lambda on: self.on_link(on, "wifi")))
         self.sw_lan = g.rows.add(SwitchRow("LAN only", "", "lan", lambda on: self.on_link(on, "ethernet")))
@@ -509,7 +513,7 @@ class Window(traymenu.Actions, QMainWindow):
         return g
 
     def build_profile(self) -> QWidget:
-        g = Group("Profile")
+        g = Group("Profile", about="profile")
         self.badges = [Badge(""), Badge("")]
         self.row_profile = g.rows.add(Row("—", "", "vpn", *self.badges, button("Change", self.pick_profile),
                                           on_click=self.pick_profile))
@@ -519,19 +523,21 @@ class Window(traymenu.Actions, QMainWindow):
 
     def build_sessions(self) -> list[QWidget]:
         self.g_prompts = Group("Waiting for your approval",
-                               "A session asks before it goes on. Answer here, on the phone or in Telegram.")
+                               "A session asks before it goes on. Answer here, on the phone or in Telegram.", about="approvals")
         self.g_prompts.hide()
         self.b_freeze = button("Freeze all", self.toggle_freeze, "flat")
-        self.g_sessions = Group("Claude sessions", "", self.b_freeze, button("Kill all", self.confirm_kill, "flat-red"))
+        self.g_sessions = Group("Claude sessions", "", self.b_freeze, button("Kill all", self.confirm_kill, "flat-red"),
+                                about="sessions")
         self.b_resume_all = button("Resume all", lambda: self.act(self.ctl.resume_all), "flat")
         self.b_dismiss_all = button("Dismiss all", self.confirm_dismiss, "flat")
         self.g_interrupted = Group("Interrupted", "Killed or crashed while working. Resume reopens the conversation in a "
-                                                  "terminal and tells Claude to carry on.", self.b_dismiss_all, self.b_resume_all)
+                                                  "terminal and tells Claude to carry on.", self.b_dismiss_all, self.b_resume_all,
+                                   about="interrupted")
         self.g_interrupted.hide()
         return [self.g_prompts, self.g_sessions, self.g_interrupted]
 
     def build_live(self) -> QWidget:
-        g = Group("Live")
+        g = Group("Live", about="live")
         self.r_proxy = g.rows.add(StatusRow("Proxy", "proxy"))
         self.r_traffic = g.rows.add(StatusRow("Claude traffic", "traffic"))
         self.r_exit = g.rows.add(StatusRow("Exit", "pin"))
@@ -543,7 +549,7 @@ class Window(traymenu.Actions, QMainWindow):
         return g
 
     def build_smart(self) -> QWidget:
-        g = self.g_smart = Group("When the route drops")
+        g = self.g_smart = Group("When the route drops", about="drop")
         self.c_drop = Combo()
         self.c_drop.addItems(["Freeze, then continue", "Kill, then reopen"])
         self.c_drop.setAccessibleName("Action when the route drops")
@@ -572,7 +578,7 @@ class Window(traymenu.Actions, QMainWindow):
     def build_tokens(self) -> QWidget:
         from .tokens import MODES
         g = Group("Token saver", "A mod for Claude Code in the terminal, the desktop app's Code tab and VS Code: rarely "
-                                 "used tools load on demand, long conversations compact between tasks.")
+                                 "used tools load on demand, long conversations compact between tasks.", about="tokens")
         self.sw_tok = g.rows.add(SwitchRow("Token saver", "", "tokens", self.on_tokens))
         self.c_tmode = Combo()
         self.c_tmode.addItems([m.capitalize() for m in MODES])
@@ -619,7 +625,7 @@ class Window(traymenu.Actions, QMainWindow):
     def build_learn(self) -> QWidget:
         from .learn import MODES
         g = Group("Learning", "A mod for Claude Code: it learns your corrections and preferences from each session "
-                              "and opens every new conversation with them.")
+                              "and opens every new conversation with them.", about="learn")
         self.sw_learn = g.rows.add(SwitchRow("Learning", "", "learn", self.on_learn))
         self.c_lmode = Combo()
         self.c_lmode.addItems([m.capitalize() for m in MODES])
@@ -671,7 +677,7 @@ class Window(traymenu.Actions, QMainWindow):
             self.act(self.ctl.learn_reset)
 
     def build_stability(self) -> list[QWidget]:
-        self.g_stab = Group("Stability", "Last 24 hours", card=False)
+        self.g_stab = Group("Stability", "Last 24 hours", card=False, about="stability")
         grid = QGridLayout()
         grid.setSpacing(8)
         self.tiles = {}
@@ -708,12 +714,12 @@ class Window(traymenu.Actions, QMainWindow):
             axis.addWidget(label(text, "dim"))
         cv.addLayout(axis)
         self.g_stab.v.addWidget(card)
-        self.g_profiles = Group("Profiles", "Uptime of each profile Claude used")
+        self.g_profiles = Group("Profiles", "Uptime of each profile Claude used", about="profiles")
         self.g_profiles.hide()
         return [self.g_stab, self.g_profiles]
 
     def build_usage(self) -> QWidget:
-        self.g_usage = Group("Token use", "Counting…", card=False)
+        self.g_usage = Group("Token use", "Counting…", card=False, about="usage")
         card = QFrame(objectName="card")
         cv = QVBoxLayout(card)
         cv.setContentsMargins(14, 11, 14, 9)
@@ -761,7 +767,7 @@ class Window(traymenu.Actions, QMainWindow):
 
     def build_phone(self) -> QWidget:
         self.g_phone = Group("Phone", "Watch and control this lock from the Claude Lock app on your phone. Direct and "
-                                      "encrypted: no cloud, no website.")
+                                      "encrypted: no cloud, no website.", about="phone")
         self.sw_phone = self.g_phone.rows.add(SwitchRow(
             "Phone access", "", "phone", lambda on: self.act(self.ctl.phone_enable, on, intent={"phone": on})))
         self.g_phone.rows.add(Row("Pair a phone", "Shows a QR code to scan with the app", "add", Glyph("next", 12),
@@ -779,7 +785,7 @@ class Window(traymenu.Actions, QMainWindow):
     def build_telegram(self) -> QWidget:
         self.tg_badge = Badge("not set up")
         g = Group("Telegram", "Your own bot: alerts on your phone and /cl commands. Create one with @BotFather; the bot stays "
-                              "yours for anything else.", self.tg_badge)
+                              "yours for anything else.", self.tg_badge, about="telegram")
         self.r_bot = g.rows.add(Expander("Bot", "Not set up", "send"))
 
         def field(title: str, *extra: QWidget, secret: bool = False) -> tuple[QLineEdit, QLabel]:
@@ -820,7 +826,7 @@ class Window(traymenu.Actions, QMainWindow):
         return g
 
     def build_activity(self) -> QWidget:
-        self.g_activity = Group("Activity")
+        self.g_activity = Group("Activity", about="activity")
         return self.g_activity
 
     # ---------- polling ----------
@@ -1005,7 +1011,8 @@ class Window(traymenu.Actions, QMainWindow):
         if s.sessions:
             chips.append(f"{len(s.sessions)} session{'s' if len(s.sessions) != 1 else ''}")
         self.hero.set(level, title, detail or (f"Claude goes through {s.profile.name}" if s.profile else ""), chips)
-        self.hero.set_connect("Connecting…" if self.intent.get("lock") else s.connect_label, "lock" not in self.intent)
+        self.hero.set_connect("Connecting…" if self.intent.get("lock") else s.connect_label if s.throne_installed
+                              else helptext.GET_THRONE, "lock" not in self.intent)
 
     def render_protection(self, s: Snapshot) -> None:
         it = self.intent
@@ -1513,7 +1520,9 @@ class Window(traymenu.Actions, QMainWindow):
         s = self.snap
         if not s or "lock" in self.intent:
             return
-        if s.profile:
+        if not s.throne_installed:
+            QDesktopServices.openUrl(QUrl(helptext.LINKS["throne"]))
+        elif s.profile:
             self.act(self.ctl.lock_on, intent={"lock": True})
         else:
             ProfileDialog(self, -1, lambda p: self.act(self.ctl.lock_on, intent={"lock": True}, pid=p.id)).exec()

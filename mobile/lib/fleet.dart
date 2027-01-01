@@ -1,6 +1,7 @@
 // Every paired computer on one screen: what needs you, what runs, what is finished, each below the computer it belongs to.
 import 'package:flutter/material.dart';
 
+import 'help.dart';
 import 'model.dart';
 import 'review.dart';
 import 'session.dart';
@@ -60,7 +61,7 @@ class _FleetScreenState extends State<FleetScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('All computers')),
+        appBar: AppBar(title: const Text('All computers'), actions: const [HelpButton('fleet')]),
         body: ListenableBuilder(
           listenable: Listenable.merge(widget.models),
           builder: (context, _) => RefreshIndicator(

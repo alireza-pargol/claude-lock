@@ -202,6 +202,7 @@ class _ChangesScreenState extends State<ChangesScreen> {
                 child: ListTile(
                     leading: Icon(Icons.autorenew_rounded), title: Text('Claude is working here'), subtitle: Text('This can still change. Only what you see here is committed')))),
       Section(
+        help: 'changes',
         title: 'Not committed',
         subtitle: files.isEmpty ? null : '${_files(files.length + hidden)} · +${sum('add')} −${sum('del')}${mine.isEmpty ? '' : ' · all changes in the project'}',
         trailing: able.isEmpty

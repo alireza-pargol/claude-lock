@@ -79,7 +79,7 @@ class _GuardSectionState extends State<GuardSection> {
   @override
   Widget build(BuildContext context) => on == null
       ? const SizedBox()
-      : Section(title: 'Session control', children: [
+      : Section(help: 'guard', title: 'Session control', children: [
           Toggle(Icons.fingerprint_rounded, 'Ask who you are', 'Fingerprint, face or PIN before you read or control a session', on!, (v) async {
             if (await Guard.instance.set(context, v) && mounted) setState(() => on = v);
           }),

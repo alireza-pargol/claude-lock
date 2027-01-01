@@ -1,0 +1,398 @@
+{
+  "docs": "https://github.com/alireza-pargol/claude-lock/blob/main/docs/",
+  "links": {
+    "throne": "https://github.com/throneproj/Throne/releases/latest",
+    "throne_android": "https://github.com/throneproj/ThroneForAndroid/releases/latest",
+    "tailscale": "https://tailscale.com/download",
+    "app": "https://github.com/alireza-pargol/claude-lock/releases/latest"
+  },
+  "topics": {
+    "status": {
+      "title": "Status",
+      "what": "Tells you with one color whether Claude is on your route right now. Nothing to do while it is green.",
+      "items": [
+        ["Green", "Locked & live: Claude goes through your profile, and every other way out is closed."],
+        ["Red", "The route is down or comes out in the wrong country. Claude is held back until it is good again."],
+        ["Yellow", "Something is missing. Repair puts it back."],
+        ["Grey", "The lock is off: nothing protects Claude."],
+        ["Connect / Repair", "Does everything that is needed: starts Throne, sets the route, closes the other ways. It hides when all is well."],
+        ["Small labels", "The delay of the route, the network card, and how many Claude sessions are open."]
+      ],
+      "doc": "guide/everyday.md#at-the-top"
+    },
+    "protection": {
+      "title": "Protection",
+      "what": "The switches that keep Claude on your route. For most people the first one is enough.",
+      "items": [
+        ["Claude lock", "The main switch. Claude only goes through your Throne profile, and its sessions pause when that drops."],
+        ["Wi-Fi only / LAN only", "Claude uses this network card, everything else the other one. Needs both connected."],
+        ["Kill-switch", "The system itself refuses every direct connection to Anthropic, also from apps that ignore the proxy."],
+        ["Connect automatically", "Starts Throne again when it was closed or crashed, while the lock is on."],
+        ["Icon beside the clock", "Shows the state while the window is closed, with a menu for the daily things."]
+      ],
+      "not_on_phone": ["Connect automatically", "Icon beside the clock"],
+      "doc": "guide/everyday.md#protection"
+    },
+    "profile": {
+      "title": "Profile",
+      "what": "The Throne profile, so the server, that Claude goes through.",
+      "items": [
+        ["Change", "Choose another one. Throne restarts for a few seconds, and your sessions are not touched."],
+        ["Sync from Throne", "You picked another profile in Throne's own window? This takes it over here."],
+        ["Restart Throne", "For when the proxy hangs."],
+        ["The list is empty?", "Add a profile in Throne first: copy its link and press Ctrl+V in Throne's window."]
+      ],
+      "doc": "guide/route.md#the-profile"
+    },
+    "approvals": {
+      "title": "Waiting for your approval",
+      "what": "Claude stopped before a step that needs your OK, or asks you something. It goes on after your answer.",
+      "items": [
+        ["Approve", "Allows this one step."],
+        ["Deny", "Claude does not do it, and hears that you said no."],
+        ["Where to answer", "At the computer, on the phone or in Telegram: the first answer counts."]
+      ],
+      "doc": "guide/sessions.md#approvals-while-nobody-is-at-the-computer"
+    },
+    "sessions": {
+      "title": "Claude sessions",
+      "what": "Every Claude Code session that is open on the computer, in a terminal or in VS Code. Open one for its details.",
+      "items": [
+        ["Working / idle / frozen", "Claude is on a task, waits for you, or is paused."],
+        ["Freeze", "Pauses it where it is. It sends nothing, and nothing is lost. Unfreeze goes on."],
+        ["Kill", "Ends the session. The conversation stays, and you can resume it."]
+      ],
+      "doc": "guide/sessions.md"
+    },
+    "interrupted": {
+      "title": "Interrupted",
+      "what": "Sessions that were ended or crashed while Claude was working.",
+      "items": [
+        ["Resume", "Opens the same conversation again and tells Claude to continue."],
+        ["Dismiss", "Only takes it off this list. The conversation stays in Claude Code."]
+      ],
+      "doc": "guide/sessions.md"
+    },
+    "live": {
+      "title": "Live",
+      "what": "What is really happening now, checked every few seconds. Green dots everywhere mean all is well.",
+      "items": [
+        ["Proxy", "A real request through Throne, and how long it took."],
+        ["Claude traffic", "The open connections to your server, and the network card they use."],
+        ["Exit", "The address and the country Claude comes out of."],
+        ["Kill-switch", "Whether a direct connection is really refused."],
+        ["LAN / Wi-Fi", "Your network cards. The default route is the one everything else uses."],
+        ["Throne", "Whether the proxy app runs."],
+        ["Watchdog", "The guard in the background. Armed means it checked a few seconds ago."]
+      ],
+      "doc": "guide/everyday.md#what-it-shows"
+    },
+    "drop": {
+      "title": "When the route drops",
+      "what": "What happens to Claude when your route stops answering. The defaults are good for most people.",
+      "items": [
+        ["Action", "Freeze pauses Claude and lets it go on in place. Kill ends it and opens it again later."],
+        ["Kill after frozen for", "How long it may stay paused before it is ended and opened again later."],
+        ["Auto-resume", "Opens sessions again that were ended in the middle of a task."],
+        ["Smart route", "Measures your profiles all the time, and goes to the healthiest one after a drop."],
+        ["Backup profiles", "The profiles to try when yours stays down. Suggest fills in the fastest ones."],
+        ["Daily report", "Uptime, drops and delay, once a day."]
+      ],
+      "not_on_phone": ["Daily report"],
+      "doc": "guide/route.md#when-the-route-drops"
+    },
+    "automatic": {
+      "title": "Automatic",
+      "what": "What the computer does by itself, without being asked.",
+      "items": [
+        ["Connect automatically", "Starts Throne again when it was closed or crashed, while the lock is on."],
+        ["Daily report", "Uptime, drops and delay once a day, on the computer and in Telegram."]
+      ],
+      "doc": "guide/route.md#daily-report"
+    },
+    "smart_route": {
+      "title": "Smart route",
+      "what": "Knows how well each of your profiles works, so that Claude goes to a good one after a drop.",
+      "items": [
+        ["The list", "Your profiles, the best first: how they did while Claude used them, and whether their server answers now."],
+        ["Not measured", "Hysteria, TUIC and WireGuard cannot be asked without using them. That does not mean they are dead."],
+        ["Switch", "Shows when yours keeps dropping and another one did clearly better. A working route is never switched by itself."]
+      ],
+      "doc": "guide/route.md#smart-route"
+    },
+    "tokens": {
+      "title": "Token saver",
+      "what": "An optional add-on for Claude Code that makes your usage limit last longer. Off until you switch it on.",
+      "items": [
+        ["How", "Rarely used tools load only when needed, and long conversations are shortened between tasks."],
+        ["Mode", "How early it shortens. Auto decides by your 5-hour and weekly usage. Saver saves the most, Quality keeps the most."],
+        ["The numbers", "What it really saved, compared with the time before."],
+        ["Takes effect", "In new sessions. In running ones after /reload-plugins."]
+      ],
+      "doc": "guide/token-saver.md"
+    },
+    "learn": {
+      "title": "Learning",
+      "what": "An optional add-on for Claude Code: it remembers what you correct, so that you do not say it again in every conversation. Off until you switch it on.",
+      "items": [
+        ["How", "After a session your own Claude account reads your messages and turns corrections into short rules. That uses a few tokens."],
+        ["Mode", "On learns and uses the rules. Frozen uses them and learns nothing new."],
+        ["What it learned", "The rules in use, and whether you correct Claude less than before."],
+        ["Privacy", "The rules stay on the computer. Forget removes one or all of them."]
+      ],
+      "doc": "guide/learning.md"
+    },
+    "stability": {
+      "title": "Stability",
+      "what": "How reliable your route was in the last 24 hours.",
+      "items": [
+        ["Uptime", "How much of the time the route worked."],
+        ["Median", "The usual delay. Lower is faster."],
+        ["p95", "The delay in bad moments: 95 of 100 checks were faster."],
+        ["Drops", "How often the route was lost."],
+        ["The bars", "One for each hour. Green is good, yellow had gaps, red was mostly bad. The blue line is the delay."]
+      ],
+      "doc": "guide/everyday.md#what-it-shows"
+    },
+    "profiles": {
+      "title": "Profiles",
+      "what": "How each profile did while Claude used it. Helps you choose the better one.",
+      "items": [
+        ["Percent", "How much of the time it worked."],
+        ["Checks", "How often it was measured. With only a few, the percentage says little."]
+      ],
+      "doc": "guide/route.md#smart-route"
+    },
+    "usage": {
+      "title": "Token use",
+      "what": "How many tokens Claude Code used on this computer, for each day and project. Counted from its own files.",
+      "items": [
+        ["New tokens", "What you sent, what Claude wrote, and what was stored in the cache."],
+        ["Read from the cache", "Shown apart, because it costs about a tenth."],
+        ["Not included", "claude.ai in the browser, and your other computers."]
+      ],
+      "doc": "guide/everyday.md#what-it-shows"
+    },
+    "phone": {
+      "title": "Phone",
+      "what": "Connects the Claude Lock app on your phone with this computer. Directly and encrypted, without a cloud.",
+      "items": [
+        ["Phone access", "The main switch for all phones."],
+        ["Pair a phone", "Shows a code. Scan it with the app on the phone."],
+        ["Control sessions", "Lets paired phones read your Claude sessions, answer and write to them. That phone can then run things on this computer."],
+        ["Tailscale", "Reach this computer when you are not at home, and let the phone use its route."],
+        ["Projects and tasks", "The tasks you gave from the phone, and the folders projects are looked for in."],
+        ["Your phones", "Each paired phone is listed. Remove one and it has no access any more."]
+      ],
+      "doc": "start/phone.md"
+    },
+    "pair": {
+      "title": "Pair a phone",
+      "what": "Connects one phone with this computer. Once is enough.",
+      "items": [
+        ["1. Get the app", "On the phone, open github.com/alireza-pargol/claude-lock, then Releases, and install the APK."],
+        ["2. Show QR code", "Press it here."],
+        ["3. Scan", "In the app: Pair with a computer, and point the camera at the code."],
+        ["It does not connect?", "Both have to be in the same network, or both in Tailscale."]
+      ],
+      "doc": "start/phone.md#pair-with-the-computer"
+    },
+    "tailscale": {
+      "title": "Tailscale",
+      "what": "A free app that connects your own devices with each other, wherever they are. With it the phone reaches the computer from anywhere.",
+      "items": [
+        ["Set up", "Installs it and opens the sign-in page. Use the same account on the computer and on the phone."],
+        ["The steps", "They tick themselves off. Two of them happen in Tailscale's own page, which opens for you."],
+        ["Through the computer", "If you choose it, the phone goes online through this computer, with the same locked route. The computer then has to stay on."],
+        ["Only one VPN", "Android runs one VPN at a time, so Tailscale and your own VPN app take turns."]
+      ],
+      "doc": "guide/tailscale.md"
+    },
+    "tasks": {
+      "title": "Tasks",
+      "what": "Work you hand to Claude from the phone. It waits in line, starts by itself and tells you when it is done.",
+      "items": [
+        ["In line", "Two run at the same time. Nothing starts while the route is down."],
+        ["Pause", "Starts nothing new. What runs goes on."],
+        ["Stop all", "Ends what runs, and pauses the line."],
+        ["To review", "Finished. Open it, look at the result, and accept it, send it back or reject it."],
+        ["Look for projects in", "More folders with projects. Those you trust in Claude Code are always there."]
+      ],
+      "doc": "guide/tasks.md"
+    },
+    "telegram": {
+      "title": "Telegram",
+      "what": "Alerts on your phone through a bot of your own, without the Claude Lock app.",
+      "items": [
+        ["1. Make a bot", "In Telegram write to @BotFather, send /newbot, and copy the token."],
+        ["2. Connect it", "Paste the token here, send /start to your bot, and let Claude Lock find your chat. Then save."],
+        ["Alerts", "A message when the route drops, Claude pauses, or something needs you."],
+        ["Answer /cl commands", "Send /cl to the bot for the status. Leave it off if another program reads this bot."]
+      ],
+      "doc": "guide/telegram.md"
+    },
+    "activity": {
+      "title": "Activity",
+      "what": "What happened lately, the newest first: drops, pauses, switches, and what was done from the phone.",
+      "items": [],
+      "doc": "guide/everyday.md#what-it-shows"
+    },
+    "checkup": {
+      "title": "Checkup",
+      "what": "Every part of the lock on the computer, with its state. A broken one has its repair button beside it.",
+      "items": [
+        ["Green", "Works."],
+        ["Yellow", "Works, but look at it."],
+        ["Red", "Broken. Press the button beside it."],
+        ["Check now", "Asks everything again, also the country Claude comes out of."]
+      ],
+      "doc": "help/troubleshooting.md"
+    },
+    "network": {
+      "title": "Network",
+      "what": "The network cards of the computer.",
+      "items": [
+        ["Default route", "The card everything else uses."],
+        ["Carries Claude", "The card Claude is locked to, with Wi-Fi only or LAN only."]
+      ],
+      "doc": "guide/route.md#wi-fi-only-lan-only"
+    },
+    "paired": {
+      "title": "Paired phones",
+      "what": "The phones that may see and control this computer. Remove one you lost or sold: it has no access from then on.",
+      "items": [],
+      "doc": "start/phone.md#pair-with-the-computer"
+    },
+    "remote": {
+      "title": "Read and control sessions",
+      "what": "Read along with Claude from the phone, answer it and write to it, also in VS Code.",
+      "items": [
+        ["Switch it on", "At the computer, for safety: Claude Lock → Phone → Control sessions."],
+        ["Messages", "While Claude works they wait until it has finished this turn. In tmux they arrive at once."],
+        ["Continue here", "In a session's menu: moves it out of VS Code or the terminal, so that the phone can do everything with it."]
+      ],
+      "doc": "guide/remote-sessions.md"
+    },
+    "new_task": {
+      "title": "New task",
+      "what": "Say what Claude should do in this project, then put the phone away. You hear when it is done or needs you.",
+      "items": [
+        ["A copy of its own", "Claude works in a separate copy on a new branch. Your project stays as it is until you accept the result."],
+        ["Plan first", "Claude shows you a plan and waits for your OK."],
+        ["Ready-made texts", "Tap one to start from it. You can keep your own there too."]
+      ],
+      "doc": "guide/tasks.md"
+    },
+    "review": {
+      "title": "Review",
+      "what": "Look at what Claude did in this task, and decide.",
+      "items": [
+        ["Tests", "How they ended, from what Claude really ran. Not clear means the output does not prove it."],
+        ["Accept and merge", "Puts the work into your project. Nothing is pushed."],
+        ["Send back", "Tell Claude what should be different. It goes on in the same place."],
+        ["Reject", "Merges nothing and deletes nothing."],
+        ["Take it back", "Undoes your decision."]
+      ],
+      "doc": "guide/tasks.md#review-what-a-task-did"
+    },
+    "changes": {
+      "title": "Changes",
+      "what": "The files that were changed and are not committed yet. Tap one to see its lines.",
+      "items": [
+        ["Commit", "Saves the files you chose in git, in your name. Nothing is pushed."],
+        ["Put back", "Makes a file as it was in the last commit. Undo brings the change back, for 30 days."]
+      ],
+      "doc": "guide/tasks.md#see-and-approve-the-changes"
+    },
+    "prompts": {
+      "title": "Ready-made prompts",
+      "what": "Texts you send to Claude often. Keep them here, and put them into a message or a task with one tap.",
+      "items": [],
+      "doc": "guide/remote-sessions.md#ready-made-prompts-and-dictation"
+    },
+    "phone_route": {
+      "title": "Claude on this phone",
+      "what": "Where the Claude app on this phone comes out. This is about the phone itself, not about the computer.",
+      "items": [
+        ["Green", "It goes through a VPN, in a country where Claude works."],
+        ["Yellow", "It uses your plain internet. Fine if you only control the computer with this phone."],
+        ["Red", "Claude cannot be reached, or comes out in a blocked country."]
+      ],
+      "doc": "guide/phone.md#this-phone"
+    },
+    "way": {
+      "title": "This phone goes out through",
+      "what": "Which way this phone goes online. It matters for the Claude app on the phone. Tap one to change.",
+      "items": [
+        ["My own VPN", "Your VPN app on the phone, such as Throne. Away from home your computers are not reached meanwhile."],
+        ["A computer", "Through that computer, with its locked route. It has to be on."],
+        ["No VPN", "Plain internet. Your computers stay connected, but the Claude app on this phone is not protected."]
+      ],
+      "doc": "guide/tailscale.md"
+    },
+    "through": {
+      "title": "Go out through the computer",
+      "what": "Uses the computer's locked route for this phone too, with Tailscale. Every step shows whether it is done.",
+      "items": [
+        ["First", "At the computer: Claude Lock → Phone → Tailscale → Set up."],
+        ["Then", "On the phone: install Tailscale and sign in with the same account."],
+        ["Last", "In Tailscale, choose the computer as exit node."]
+      ],
+      "doc": "guide/tailscale.md"
+    },
+    "lock_phone": {
+      "title": "Lock this phone",
+      "what": "For the Claude app on the phone itself. A phone app cannot control another one, so you set it in your VPN app. Do the steps in order; each has a button that checks it.",
+      "items": [
+        ["No VPN app yet?", "Throne for Android works with the same profiles: github.com/throneproj/ThroneForAndroid, then Releases."],
+        ["Not needed", "If you only want to see and control the computer."]
+      ],
+      "doc": "guide/phone.md#this-phone"
+    },
+    "computers": {
+      "title": "Computers",
+      "what": "The computers this phone is paired with. Each one keeps its own sessions, tasks and lock.",
+      "items": [
+        ["Pair", "Add a computer. There: Claude Lock → Phone → Pair a phone, then scan the code."],
+        ["Rename", "Only changes the name on this phone."],
+        ["Check the connection", "Tries every address of the computer and says which one answers."]
+      ],
+      "doc": "guide/phone.md#several-computers"
+    },
+    "connection": {
+      "title": "Connection",
+      "what": "Tries every address of the computer, to find out why the phone does not reach it.",
+      "items": [
+        ["At home", "The same Wi-Fi is enough."],
+        ["Away from home", "Tailscale has to be on at the computer and on the phone."],
+        ["A VPN on the phone?", "It has to let local addresses pass. In Throne: Settings → TUN / VPN → Bypass private ranges."]
+      ],
+      "doc": "help/troubleshooting.md"
+    },
+    "guard": {
+      "title": "Session control",
+      "what": "Asks for your fingerprint, face or PIN before somebody can read or control your Claude sessions with this phone.",
+      "items": [],
+      "doc": "guide/remote-sessions.md"
+    },
+    "background": {
+      "title": "While the app is closed",
+      "what": "Alerts and quick buttons without opening the app.",
+      "items": [
+        ["Watch in the background", "A notification when the route drops, a session waits for you, or a task is done. Android shows a small permanent notification for it."],
+        ["Battery", "Allow unrestricted use, or Android may delay the alerts."],
+        ["Widget and Quick Settings", "The state of the lock, and a button to connect."]
+      ],
+      "doc": "guide/phone.md#while-the-app-is-closed-android"
+    },
+    "fleet": {
+      "title": "All computers",
+      "what": "What needs you, works or is done on each of your computers, all on one screen.",
+      "items": [
+        ["Open", "Goes to that computer."],
+        ["The button with the plus", "Gives a task to that computer."]
+      ],
+      "doc": "guide/phone.md#several-computers"
+    }
+  }
+}

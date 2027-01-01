@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'help.dart';
 import 'model.dart';
 import 'phone_checks.dart';
 import 'store.dart';
@@ -168,6 +169,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
       onRefresh: _all,
       child: ListView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 32), children: [
         StatusHero(
+          help: 'phone_route',
           action: (vpn == false || around && !own) && widget.checks.canOpenVpn
               ? HeroButton('Open my VPN app', Icons.power_settings_new_rounded, running.contains('open') ? null : _openVpn)
               : null,
@@ -218,6 +220,7 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
         if (widget.api != null) ThroughComputer(api: widget.api!, checks: widget.checks, exitIp: widget.computerIp, routeDown: widget.routeDown, turn: turn,
             found: (s) => mounted ? setState(() => through = s) : null, changed: _all),
         const Section(
+          help: 'lock_phone',
           title: 'Lock this phone',
           subtitle: 'Phones do not let one app control another, so the lock lives in your VPN app. '
               'Do each step, then press its button.',
@@ -230,6 +233,10 @@ class _PhoneTabState extends State<PhoneTab> with WidgetsBindingObserver {
           level: running.contains('vpn') ? 'busy' : vpn == null ? 'off' : vpn! ? 'ok' : 'bad',
           button: 'Check VPN',
           onPressed: running.contains('vpn') ? null : () => _step('vpn', () async => vpn = await widget.checks.vpnOn()),
+          extra: vpn == true || !Platform.isAndroid
+              ? null
+              : TextButton.icon(
+                  onPressed: () => openDownload('throne_android'), icon: const Icon(Icons.download_rounded), label: const Text('Get Throne')),
           children: [
             _result('vpn', vpn == null ? null : vpn! ? ('A VPN is on', 'ok') : ('No VPN is on', 'bad')),
           ],

@@ -174,6 +174,7 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
   Widget build(BuildContext context) {
     final s = this.s;
     return Section(
+      help: 'through',
       title: 'Go out through the computer',
       subtitle: 'With Tailscale the phone reaches the computer from anywhere, and can use its locked route.',
       children: [

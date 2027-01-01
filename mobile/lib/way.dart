@@ -147,6 +147,7 @@ class _WayChooserState extends State<WayChooser> with WidgetsBindingObserver {
       : ListenableBuilder(
           listenable: Listenable.merge(widget.models),
           builder: (context, _) => Section(
+            help: 'way',
             title: 'This phone goes out through',
             subtitle: 'Tap to change. Android runs one VPN at a time, so they take turns.',
             children: [

@@ -15,7 +15,7 @@ typedef Answer = Future<bool> Function(Map<String, dynamic> body);
 List<Widget> asks(BuildContext context, ComputerModel m, {void Function(Map ask)? onOpen}) => m.asks.isEmpty
     ? const []
     : [
-        Section(title: 'Waiting for you', subtitle: 'Answer here or at the computer: the first answer counts', children: [
+        Section(help: 'approvals', title: 'Waiting for you', subtitle: 'Answer here or at the computer: the first answer counts', children: [
           for (final a in m.asks)
             AskCard(a,
                 key: ValueKey(a['id']),

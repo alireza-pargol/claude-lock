@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'api.dart';
+import 'help.dart';
 import 'widgets.dart';
 
 class PairScreen extends StatefulWidget {
@@ -75,7 +76,7 @@ class _PairScreenState extends State<PairScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Pair with a computer')),
+      appBar: AppBar(title: const Text('Pair with a computer'), actions: const [HelpButton('computers')]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text('On the computer: Claude Lock → Phone → Pair a phone (or run claude-lock phone pair), '
             'then point the camera at the QR code.',

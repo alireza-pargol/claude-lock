@@ -85,6 +85,7 @@ class _PromptsScreenState extends State<PromptsScreen> {
       body: ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
         if (busy) const LinearProgressIndicator(minHeight: 2),
         Section(
+          help: 'prompts',
           title: 'Yours',
           subtitle: 'Kept on ${widget.m.computer.name}, the same on every phone',
           trailing: TextButton.icon(onPressed: busy ? null : _edit, icon: const Icon(Icons.add_rounded), label: const Text('New')),

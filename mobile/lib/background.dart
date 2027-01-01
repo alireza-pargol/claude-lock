@@ -92,7 +92,7 @@ class _BackgroundSectionState extends State<BackgroundSection> with WidgetsBindi
           subtitle: Text(sub),
           trailing: FilledButton.tonal(onPressed: () => widget.background.open(what), child: Text(label)),
         );
-    return Section(title: 'While the app is closed', children: [
+    return Section(help: 'background', title: 'While the app is closed', children: [
       Toggle(Icons.notifications_active_rounded, 'Watch in the background',
           'A notification when the route drops or comes back, when a session waits for you, and when what you asked for is done', on, _watch),
       if (s['notifications'] == false)

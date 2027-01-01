@@ -141,7 +141,7 @@ class _ReviewSectionState extends State<ReviewSection> {
   Widget build(BuildContext context) {
     final d = this.d, t = Theme.of(context), idle = doing == null && widget.m.busy == null;
     if (d == null) {
-      return Section(title: 'Review', children: [
+      return Section(help: 'review', title: 'Review', children: [
         if (error == null)
           const ListTile(leading: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)), title: Text('Looking at its work…'))
         else
@@ -155,6 +155,7 @@ class _ReviewSectionState extends State<ReviewSection> {
     int sum(String k) => files.fold(0, (s, f) => s + (f[k] as int? ?? 0));
     final shown = all ? files : files.take(6).toList();
     return Section(
+      help: 'review',
       title: switch (state) { 'accepted' => 'Accepted', 'rejected' => 'Rejected', _ => 'Review' },
       subtitle: !own ? null : '$n file${n == 1 ? '' : 's'} · +${sum('add')} −${sum('del')} · ${commits.length} commit${commits.length == 1 ? '' : 's'}',
       children: [

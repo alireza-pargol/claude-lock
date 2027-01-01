@@ -1,7 +1,8 @@
 # Roadmap
 
 What comes next, in order. Every step works on Linux, Windows and the phone app, or says on the screen why it
-does not on one of them. A step is done when it has tests, was tried on a real phone, and is in the README.
+does not on one of them. A step is done when it has tests, was tried on a real phone, and is in the
+[guides](docs/README.md) and in the help of the app.
 
 Rules for all of them:
 
@@ -80,3 +81,11 @@ Built. Tried on a real Linux computer and Android phone; on Windows by the autom
   back with words, or reject, and take each of them back.
 - **Smart route**: the profiles are measured all the time without touching Throne; after a drop Claude goes to the healthiest one, and a
   better one is suggested while the one in use keeps dropping.
+
+## 8. Easy to start, easy to understand (1.14.0)
+
+Built. Tried on a real Linux computer; on Windows by the automated tests only.
+
+- **Guides**: a short README, a quick start for each system, and one page for each part in [docs](docs/README.md).
+- **Help in the app**: a **?** beside the sections says what each is, what it shows and what its switches do; the same words on
+  Linux, Windows and the phone. Without Throne, the big button leads to its download.

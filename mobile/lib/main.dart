@@ -10,6 +10,7 @@ import 'background.dart';
 import 'control.dart';
 import 'fleet.dart';
 import 'guard.dart';
+import 'help.dart';
 import 'model.dart';
 import 'overview.dart';
 import 'pair.dart';
@@ -415,6 +416,8 @@ class _Welcome extends StatelessWidget {
             const SizedBox(height: 24),
             FilledButton.icon(onPressed: onPair, icon: const Icon(Icons.qr_code_scanner_rounded),
                 label: const Text('Pair with a computer')),
+            const SizedBox(height: 8),
+            TextButton.icon(onPressed: openGuide, icon: const Icon(Icons.menu_book_rounded), label: const Text('How to set it up')),
           ]),
         ),
       );
@@ -441,6 +444,7 @@ class _More extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
         Section(
+          help: 'computers',
           title: 'Computers',
           trailing: FilledButton.tonalIcon(
               onPressed: onPair, icon: const Icon(Icons.qr_code_scanner_rounded), label: const Text('Pair')),
@@ -486,8 +490,8 @@ class _More extends StatelessWidget {
           ListTile(
             leading: const Icon(Icons.menu_book_rounded),
             title: const Text('Guide'),
-            subtitle: const Text('How everything works, and what to do when it does not'),
-            onTap: () => launchUrl(Uri.parse('https://github.com/$repo#readme'), mode: LaunchMode.externalApplication),
+            subtitle: const Text('Quick start, how everything works, and what to do when it does not'),
+            onTap: () => openGuide('README.md'),
           ),
           ListTile(
             leading: const Icon(Icons.code_rounded),

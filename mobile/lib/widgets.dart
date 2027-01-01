@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'help.dart';
 import 'model.dart';
 
 const levelColors = {
@@ -40,8 +41,9 @@ String tok(num? n) {
 }
 
 class StatusHero extends StatelessWidget {
-  const StatusHero({super.key, required this.level, required this.title, required this.detail, this.chips = const [], this.action});
+  const StatusHero({super.key, required this.level, required this.title, required this.detail, this.chips = const [], this.action, this.help});
   final String level, title, detail;
+  final String? help; // its topic in help.json
   final List<String> chips;
   final Widget? action; // the one thing to do now, as a big button
 
@@ -79,6 +81,7 @@ class StatusHero extends StatelessWidget {
                 ),
             ]),
           ),
+          if (help != null) HelpButton(help!, color: Colors.white),
         ]),
         if (action != null) ...[const SizedBox(height: 16), action!],
         if (chips.isNotEmpty) ...[
@@ -125,7 +128,8 @@ class HeroButton extends StatelessWidget {
 }
 
 class Section extends StatelessWidget {
-  const Section({super.key, required this.title, required this.children, this.trailing, this.subtitle});
+  const Section({super.key, required this.title, required this.children, this.trailing, this.subtitle, this.help});
+  final String? help; // its topic in help.json: shows a "?" beside the title
   final String title;
   final String? subtitle;
   final Widget? trailing;
@@ -148,6 +152,7 @@ class Section extends StatelessWidget {
               ]),
             ),
             if (trailing != null) trailing!,
+            if (help != null) HelpButton(help!),
           ]),
         ),
         Card(
@@ -511,6 +516,7 @@ class _ConnectionCheckState extends State<ConnectionCheck> {
 
   @override
   Widget build(BuildContext context) => Section(
+        help: 'connection',
         title: 'Connection to ${widget.api.computer.name}',
         subtitle: 'Same Wi-Fi at home, or Tailscale on both when you are out',
         trailing: FilledButton.tonal(onPressed: running ? null : _run, child: Text(running ? 'Checking…' : 'Check')),

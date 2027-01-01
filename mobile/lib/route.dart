@@ -15,7 +15,7 @@ class BetterRoute extends StatelessWidget {
   Widget build(BuildContext context) {
     final x = m.better;
     if (x == null) return const SizedBox();
-    return Section(title: 'A better route', children: [
+    return Section(help: 'smart_route', title: 'A better route', children: [
       ListTile(
         leading: Icon(Icons.alt_route_rounded, color: levelColor('warn')),
         title: Text('${x['name']}'),
@@ -118,6 +118,7 @@ class _RouteScreenState extends State<RouteScreen> {
                 if (d == null && error == null) const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator())),
                 if (d != null)
                   Section(
+                    help: 'smart_route',
                     title: 'Best first',
                     subtitle: (d['at'] as num? ?? 0) == 0 ? 'The servers were not asked yet' : 'Servers asked ${ago(d['at'] as num?)}',
                     trailing: TextButton(onPressed: busy || m.busy != null ? null : _measure, child: const Text('Measure now')),
@@ -144,7 +145,7 @@ class SmartSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final on = m.want('smart_route', m.settings['smart_route'] == true), own = (m.settings['failover_profiles'] as List?)?.isNotEmpty == true;
-    return Section(title: 'After a drop', children: [
+    return Section(help: 'drop', title: 'After a drop', children: [
       Toggle(Icons.auto_awesome_rounded, 'Smart route', own ? 'Goes to the healthiest of your backup profiles' : 'Goes to the healthiest profile, and suggests a better one', on,
           m.busy == null ? (v) => run(context, m, 'option', body: {'smart_route': v}, label: 'Saving', show: {'smart_route': v}) : null),
     ]);

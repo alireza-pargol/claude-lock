@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import 'asks.dart';
+import 'help.dart';
 import 'model.dart';
 import 'route.dart';
 import 'session.dart';
@@ -35,6 +36,7 @@ class Overview extends StatelessWidget {
     final detail = h['detail'].toString();
     final label = m.connectLabel;
     return StatusHero(
+      help: 'status',
       action: label.isEmpty
           ? null
           : HeroButton(label, label == 'Repair' ? Icons.build_rounded : Icons.power_settings_new_rounded,
@@ -84,6 +86,7 @@ class Overview extends StatelessWidget {
     final cs = m.checks;
     final good = cs.where((c) => c.level == 'ok').length;
     return Section(
+      help: 'checkup',
       title: 'Checkup',
       subtitle: '$good of ${cs.length} good',
       trailing: FilledButton.tonalIcon(
@@ -109,7 +112,7 @@ class Overview extends StatelessWidget {
 
   Widget _network() => m.links.isEmpty
       ? const SizedBox()
-      : Section(title: 'Network', children: [
+      : Section(help: 'network', title: 'Network', children: [
           for (final l in m.links)
             StatusRow(
               l['kind'] == 'wifi' ? Icons.wifi_rounded : Icons.settings_ethernet_rounded,
@@ -137,7 +140,10 @@ class Overview extends StatelessWidget {
     return [
       Padding(
         padding: const EdgeInsets.fromLTRB(4, 22, 4, 8),
-        child: Text('Stability · last 24 h', style: t.textTheme.titleMedium!.copyWith(fontWeight: FontWeight.w700)),
+        child: Row(children: [
+          Expanded(child: Text('Stability · last 24 h', style: t.textTheme.titleMedium!.copyWith(fontWeight: FontWeight.w700))),
+          const HelpButton('stability'),
+        ]),
       ),
       Row(children: [
         StatTile(up == null ? '—' : _percent(up), 'Uptime', level: up == null ? null : _upLevel(up)),
@@ -164,7 +170,7 @@ class Overview extends StatelessWidget {
         ),
       ),
       if ((h['profiles'] as List).isNotEmpty)
-        Section(title: 'Profiles', subtitle: 'How each one did in the last 24 hours', children: [
+        Section(help: 'profiles', title: 'Profiles', subtitle: 'How each one did in the last 24 hours', children: [
           for (final p in (h['profiles'] as List).take(6))
             ListTile(
               leading: const Icon(Icons.vpn_lock_rounded),
@@ -181,6 +187,7 @@ class Overview extends StatelessWidget {
     final days = (u['days'] as List).cast<String>(), daily = (u['daily'] as List).cast<num>();
     final projects = (u['projects'] as List).cast<Map>();
     return Section(
+      help: 'usage',
       title: 'Token use · last ${days.length} days',
       subtitle: '${tok(u['used'] as num)} new, ${tok(u['cached'] as num)} read from the cache',
       children: [
@@ -198,6 +205,7 @@ class Overview extends StatelessWidget {
   }
 
   Widget _activity(BuildContext context) => Section(
+        help: 'activity',
         title: 'Activity',
         trailing: m.events.length > 8
             ? TextButton(
@@ -336,6 +344,7 @@ List<Widget> prompts(BuildContext context, ComputerModel m) {
       run(context, m, 'approve', body: {'id': p['id'], 'yes': yes}, label: yes ? 'Approving' : 'Denying');
   return [
     Section(
+      help: 'approvals',
       title: 'Waiting for your approval',
       subtitle: 'A resumed session asks before a risky step',
       children: [

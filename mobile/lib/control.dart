@@ -69,7 +69,7 @@ class ControlScreen extends StatelessWidget {
               run(context, m, 'link', body: {'kind': on ? kind : null}, label: on ? 'Locking to $name' : 'Unlocking the link', show: {'link': on ? kind : null});
             }
           };
-    return Section(title: 'Protection', children: [
+    return Section(help: 'protection', title: 'Protection', children: [
       Toggle(
           Icons.lock_rounded,
           'Claude lock',
@@ -118,7 +118,7 @@ class ControlScreen extends StatelessWidget {
 
   Widget _profile(BuildContext context) {
     final p = m.profile;
-    return Section(title: 'Throne', children: [
+    return Section(help: 'profile', title: 'Throne', children: [
       ListTile(
         leading: const Icon(Icons.vpn_lock_rounded),
         title: Text(p?['name']?.toString() ?? 'No profile chosen'),
@@ -151,7 +151,7 @@ class ControlScreen extends StatelessWidget {
     final o = m.settings;
     final report = m.want('daily_report', o['daily_report'] == true);
     final hour = m.want<Object?>('daily_report_hour', o['daily_report_hour']) as int? ?? 21;
-    return Section(title: 'Automatic', children: [
+    return Section(help: 'automatic', title: 'Automatic', children: [
       Toggle(Icons.power_settings_new_rounded, 'Connect automatically', 'Starts Throne when it is not running, while the lock is on',
           m.want('auto_connect', o['auto_connect'] == true), m.busy == null ? (v) => _option(context, 'auto_connect', v) : null),
       Toggle(Icons.event_note_rounded, 'Daily report', 'Uptime, drops and latency, on the computer and in Telegram', report,
@@ -176,7 +176,7 @@ class ControlScreen extends StatelessWidget {
     if (backups.isNotEmpty && m.profiles == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => m.loadProfiles().ignore()); // for their names
     }
-    return Section(title: 'When the route drops', children: [
+    return Section(help: 'drop', title: 'When the route drops', children: [
       Choice<String>(Icons.pause_circle_outline_rounded, 'Action', kill ? 'kill' : 'freeze',
           const {'freeze': 'Freeze, then continue', 'kill': 'Kill, then reopen'}, m.busy == null ? (v) => _option(context, 'on_drop', v) : null),
       if (!kill)
@@ -240,6 +240,7 @@ class ControlScreen extends StatelessWidget {
     final mode = m.want<Object?>('tmode', t['mode']) as String? ?? 'auto';
     final five = t['five_hour'] as num?, week = t['seven_day'] as num?;
     return Section(
+      help: 'tokens',
       title: 'Token saver',
       subtitle: 'For Claude Code: loads rare tools on demand, compacts long conversations between tasks',
       children: [
@@ -277,6 +278,7 @@ class ControlScreen extends StatelessWidget {
     final rules = ((l['rules'] as List?) ?? const []).cast<Map>();
     final trend = l['trend'] as Map?;
     return Section(
+      help: 'learn',
       title: 'Learning',
       subtitle: 'For Claude Code: remembers your corrections and opens each conversation with them',
       children: [
@@ -346,7 +348,7 @@ class ControlScreen extends StatelessWidget {
     ValueChanged<bool>? flip(String key) => !set || m.busy != null
         ? null
         : (v) => run(context, m, 'telegram', body: {key: v}, label: 'Saving', show: {'tg-$key': v});
-    return Section(title: 'Telegram', subtitle: 'Your own bot: alerts, and /cl commands from anywhere', children: [
+    return Section(help: 'telegram', title: 'Telegram', subtitle: 'Your own bot: alerts, and /cl commands from anywhere', children: [
       ListTile(
         leading: const Icon(Icons.send_rounded),
         title: Text(set ? ('${t['bot'] ?? ''}'.isEmpty ? 'Bot is set up' : '@${t['bot']}') : 'Not set up'),
@@ -377,7 +379,7 @@ class ControlScreen extends StatelessWidget {
     ]);
   }
 
-  Widget _phones(BuildContext context) => Section(title: 'Paired phones', children: [
+  Widget _phones(BuildContext context) => Section(help: 'paired', title: 'Paired phones', children: [
         for (final d in m.devices)
           ListTile(
             leading: const Icon(Icons.smartphone_rounded),
@@ -459,7 +461,7 @@ class _TelegramSetupState extends State<TelegramSetup> {
         appBar: AppBar(title: const Text('Telegram bot')),
         body: ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
           if (working) const LinearProgressIndicator(),
-          Section(title: '1. Make a bot', children: [
+          Section(help: 'telegram', title: '1. Make a bot', children: [
             const ListTile(title: Text('In Telegram, open @BotFather, send /newbot and copy the token it gives you.')),
             Padding(
               padding: const EdgeInsets.all(16),

@@ -5,14 +5,14 @@ import ctypes
 import time
 from collections import deque
 
-from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSpinBox,
-                               QToolButton, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QSpinBox, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 HERO = {"ok": ("#1a7f4b", "#2ec27e"), "bad": ("#a51d2d", "#e66100"), "warn": ("#b5651d", "#e5a50a"),
         "busy": ("#1a5fb4", "#3584e4"), "off": ("#3d3846", "#5e5c64")}
-from . import usage
+from . import helptext, usage
 
 DOTS = {"ok": "#2ec27e", "bad": "#e01b24", "warn": "#e5a50a", "busy": "#3584e4"}
 
@@ -66,6 +66,8 @@ QToolButton {{ background: transparent; border: 1px solid transparent; border-ra
 QToolButton:hover {{ background: {C['line']}; }}
 QToolButton:disabled {{ color: {C['dim']}; }}
 QToolButton::menu-indicator {{ image: none; }}
+#help {{ color: {C['dim']}; border: 1px solid {C['dim']}; border-radius: 13px; padding: 0; font-weight: 800; }}
+#help:hover, #help:focus {{ background: rgba(127,127,127,70); }}
 QLineEdit, QSpinBox, QComboBox {{ background: {C['field']}; border: 1px solid {C['line']}; border-radius: 7px;
   padding: 5px 8px; selection-background-color: {C['accent']}; selection-color: white; }}
 QComboBox {{ padding-right: 24px; }}
@@ -393,8 +395,56 @@ class Expander(QWidget):
         self.arrow.set("up" if on else "down")
 
 
+class HelpDialog(QDialog):
+    """What a section is, what it shows, what its switches do."""
+
+    def __init__(self, parent: QWidget, key: str):
+        super().__init__(parent)
+        t = helptext.TOPICS[key]
+        self.setWindowTitle(t["title"])
+        self.setFixedWidth(460)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 18)
+        v.setSpacing(14)
+        v.addWidget(label(t["title"], "heading", True))
+        v.addWidget(label(t["what"], "", True))
+        if t["items"]:
+            page = QWidget(objectName="page")
+            pv = QVBoxLayout(page)
+            pv.setContentsMargins(0, 0, 0, 0)
+            card = QFrame(objectName="card")
+            rows = Rows(card)
+            for name, text in t["items"]:
+                rows.add(Row(name, text))
+            pv.addWidget(card)
+            pv.addStretch()
+            area = QScrollArea(widgetResizable=True, horizontalScrollBarPolicy=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            area.setWidget(page)
+            page.ensurePolished()
+            need = page.layout().heightForWidth(408)                 # all of it when the screen has room, else it scrolls
+            area.setMinimumHeight(max(120, min(need + 6, self.screen().availableGeometry().height() - 340)))
+            v.addWidget(area, 1)
+        b = QHBoxLayout()
+        b.addWidget(button("Read more in the guide", lambda: QDesktopServices.openUrl(QUrl(helptext.doc_url(key)))))
+        b.addStretch()
+        close = button("Close", self.accept, "go")
+        close.setDefault(True)
+        b.addWidget(close)
+        v.addLayout(b)
+
+
+def help_button(key: str, white: bool = False) -> QToolButton:
+    b = icon_button("question", None, f"What is this? {helptext.TOPICS[key]['title']}")
+    b.setText("?")
+    b.setObjectName("help")
+    b.setFixedSize(26, 26)
+    b.setStyleSheet("#help { color: white; border-color: white; }" if white else "")       # the rest is in qss()
+    b.clicked.connect(lambda _c=False: HelpDialog(b.window(), key).exec())
+    return b
+
+
 class Group(QWidget):
-    def __init__(self, title: str, desc: str = "", *suffix: QWidget, card: bool = True):
+    def __init__(self, title: str, desc: str = "", *suffix: QWidget, card: bool = True, about: str = ""):
         super().__init__()
         self.v = v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -408,7 +458,7 @@ class Group(QWidget):
         self.desc.setVisible(bool(desc))
         t.addWidget(self.desc)
         top.addLayout(t, 1)
-        for w in suffix:
+        for w in (*suffix, *([help_button(about)] if about else [])):
             top.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(top)
         if card:
@@ -673,6 +723,7 @@ class Hero(QFrame):
         t.addWidget(self.sub)
         t.addStretch()
         top.addLayout(t, 1)
+        top.addWidget(help_button("status", white=True), 0, Qt.AlignmentFlag.AlignTop)
         v.addLayout(top)
         self.go = button("Connect", on_connect)
         self.go.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

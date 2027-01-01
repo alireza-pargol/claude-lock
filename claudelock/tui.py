@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from rich.cells import cell_len
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from textual import on, work
@@ -17,7 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, OptionList, Sparkline, Static, Switch
 from textual.widgets.option_list import Option
 
-from . import __version__, remote, routes, sessions, system
+from . import __version__, helptext, remote, routes, sessions, system
 from .core import Controller, Snapshot, events
 from .system import OpError
 
@@ -84,6 +85,29 @@ class Confirm(ModalScreen[bool]):
 
     def key_escape(self) -> None:
         self.dismiss(False)
+
+
+class Help(ModalScreen[None]):
+    """What each box on the screen is: the same words as behind the "?" of the desktop app."""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="picker"):
+            yield Label("Help  (Esc closes)", id="dlg-title")
+            with VerticalScroll(id="plist"):
+                for key in ("status", "protection", "live", "sessions", "approvals", "interrupted", "drop", "tokens", "learn",
+                            "stability", "activity", "phone", "telegram"):
+                    t = helptext.TOPICS[key]
+                    yield Static("\n".join([f"[b]{escape(t['title'])}[/]", escape(t["what"]),
+                                            *(f"  [b]{escape(n)}[/]: {escape(x)}" for n, x in t["items"]), ""]))
+                yield Static(escape(f"The guide: {helptext.QUICK_START}"))
+
+    def on_mount(self) -> None:
+        self.query_one("#plist").focus()
+
+    def key_escape(self) -> None:
+        self.dismiss(None)
+
+    key_q = key_question_mark = key_escape
 
 
 class ProfilePicker(ModalScreen[int | None]):
@@ -420,6 +444,7 @@ class ClaudeLockTUI(App):
         Binding("t", "restart_throne", "Restart Throne"),
         Binding("k", "kill", "Kill sessions"),
         Binding("r", "refresh", "Refresh"),
+        Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -913,10 +938,13 @@ class ClaudeLockTUI(App):
         if self.snap:
             self.render_snap(self.snap)
 
+    def action_help(self) -> None:
+        self.push_screen(Help())
+
     def action_connect(self) -> None:
         s = self.snap
         if not s or not s.connect_label:
-            return self.notify("Nothing to do: Claude is locked and live" if s and s.throne_installed else "Throne was not found")
+            return self.notify("Nothing to do: Claude is locked and live" if s and s.throne_installed else f"Throne was not found. Get it here: {helptext.LINKS['throne']}")
         if "lock" in self.intent:
             return
         if not s.profile:

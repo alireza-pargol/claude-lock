@@ -37,7 +37,7 @@ class SessionsScreen extends StatelessWidget {
           ]),
         )
       else if (m.st?['remote'] != null)
-        const Section(title: 'Read and control sessions', children: [
+        const Section(help: 'remote', title: 'Read and control sessions', children: [
           ListTile(
             leading: Icon(Icons.forum_rounded),
             title: Text('Off'),
@@ -47,6 +47,7 @@ class SessionsScreen extends StatelessWidget {
         ]),
       if (m.givesTasks) TaskSection(m),
       Section(
+        help: 'sessions',
         title: 'Running',
         subtitle: live.isEmpty ? 'None' : '${live.length} session${live.length == 1 ? '' : 's'}',
         trailing: live.isEmpty
@@ -85,6 +86,7 @@ class SessionsScreen extends StatelessWidget {
       ),
       if (rest.isNotEmpty)
         Section(
+          help: 'interrupted',
           title: 'Interrupted',
           subtitle: 'Resume reopens the conversation on the computer and tells Claude to continue',
           trailing: rest.length < 2

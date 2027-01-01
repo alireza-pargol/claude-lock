@@ -241,7 +241,7 @@ class Snapshot:
     def health(self) -> tuple[str, str, str]:
         """(level, title, detail) for the big status line. level: ok|warn|bad|off|busy"""
         if not self.throne_installed:
-            return "off", "Throne not found", "Install Throne or set throne_db in the config"
+            return "off", "Throne not found", "Install Throne (github.com/throneproj/Throne), open it once and add your profile"
         if self.lock_state == "off":
             return "off", "Not connected", (f"Connect, and Claude only goes through {self.profile.name}" if self.profile else
                                             "Choose the Throne profile Claude should use")
