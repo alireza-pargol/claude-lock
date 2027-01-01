@@ -41,6 +41,7 @@ if [ -f "$VENV/pyvenv.cfg" ] && ! grep -q "^home = $(dirname "$(readlink -f "$PY
   say "venv was built on another Python: rebuilding it on $PY ($want)"
   rm -rf "$VENV"
 fi
+PATH=$PATH:$HOME/.local/bin   # uv's own place; a shell over ssh often does not have it
 if command -v uv >/dev/null; then
   [ -x "$VENV/bin/python" ] || uv venv -q --python "$PY" --system-site-packages "$VENV"
   uv pip install -q --python "$VENV/bin/python" -e "$SRC"
