@@ -113,7 +113,10 @@ object Way {
         choose(c, node, Vault.lan(c))
         val end = System.currentTimeMillis() + patience
         while (System.currentTimeMillis() < end) {
-            if (through(c) == on) return true
+            if (through(c) == on) {
+                if (on) Vault.via(c, node)
+                return true
+            }
             Thread.sleep(300)
         }
         return false

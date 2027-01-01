@@ -300,6 +300,8 @@ phone → Go out through the computer* checks each step, up to where Claude real
   on again when the computer is back. Both buttons are also under *This phone*. On an iPhone: *Exit node → None* in
   Tailscale. With its own internet the phone's Claude is no longer behind the computer's route, so use your own VPN
   app for it.
+- **On your own internet** the app keeps working: Tailscale still carries what goes to your computers, so sessions, tasks
+  and approvals go on. *This phone* says so, and names the country the Claude app on the phone would leave from.
 - When Throne on the computer is closed, Claude stays blocked on the phone too. Other sites go on, through the
   computer's plain internet: what is blocked on that connection does not open on the phone either.
 - Android runs one VPN at a time, so Tailscale and Throne on the phone take turns; while Throne is the *always-on*
@@ -309,6 +311,19 @@ phone → Go out through the computer* checks each step, up to where Claude real
   and on once; the list says so.
 - `claude-lock tailscale off` (or *Stop sending the phone through this computer*) takes the offer back; reaching the
   computer keeps working.
+
+### Several computers
+
+Install Claude Lock on each of them and pair each one (*More → Computers → Pair*). Every computer keeps its own sessions,
+tasks, projects and lock; nothing is shared between them.
+
+- The name at the top switches between them, with a dot for the state and the number of questions waiting there.
+- **All computers** (the button at the top right): the tasks and questions of every computer, each below its own name.
+  *Needs you*, *Working*, *In line* and *Finished* filter all of them at once. The button beside a name gives a task to
+  that computer, and every task says where it runs.
+- Notifications begin with the computer's name.
+- Two names that look alike? *More → Computers → Rename* changes it on this phone only.
+- One of them can be the phone's way out (below); reaching the others does not need that.
 
 ### Sessions from the phone
 
@@ -638,6 +653,7 @@ claudelock/changes.py    what is changed in a project: show, commit, put back, u
 claudelock/prompts.py    ready-made prompts of your own
 mobile/lib/model.dart    the phone app's view of a computer: polling, actions, the checkup
 mobile/lib/session.dart  one session, live; asks.dart: questions and approvals; guard.dart: fingerprint or PIN
+mobile/lib/fleet.dart    all computers on one screen
 mobile/lib/              its screens: overview, sessions, control, phone (the guide), pair, main (tabs, More)
 ```
 

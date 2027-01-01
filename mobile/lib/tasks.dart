@@ -146,6 +146,7 @@ class _TaskScreenState extends State<TaskScreen> {
                   leading: Icon(icon, color: color),
                   title: Text('${word[0].toUpperCase()}${word.substring(1)}', style: TextStyle(color: color, fontWeight: FontWeight.w700)),
                   subtitle: Text([
+                    if (m.several) 'on ${m.computer.name}',
                     if (why.isNotEmpty) why,
                     if (t['ended'] != null) ago(t['ended'] as num?) else if (t['started'] != null) 'started ${ago(t['started'] as num?)}' else 'given ${ago(t['created'] as num?)}',
                   ].join(' · ')),
@@ -282,7 +283,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     final l = all?.where((p) => words.every('${p['path']} ${p['branch']}'.toLowerCase().contains)).toList();
     final ready = l?.where((p) => p['trusted'] == true).toList(), locked = l?.where((p) => p['trusted'] != true).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Projects')),
+      appBar: AppBar(title: Text(widget.m.several ? 'Projects on ${widget.m.computer.name}' : 'Projects')),
       body: l == null
           ? Center(
               child: error == null
@@ -422,7 +423,7 @@ class _ProjectScreenState extends State<ProjectScreen> {
       appBar: AppBar(title: Text('${widget.project['name']}')),
       body: ListView(padding: const EdgeInsets.fromLTRB(14, 0, 14, 32), children: [
         if (busy) const LinearProgressIndicator(minHeight: 2),
-        Section(title: 'New task', subtitle: shortPath(path), children: [
+        Section(title: 'New task', subtitle: [if (widget.m.several) 'on ${widget.m.computer.name}', shortPath(path)].join(' · '), children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

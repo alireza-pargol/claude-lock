@@ -11,6 +11,8 @@ class ComputerModel extends ChangeNotifier {
   final Computer computer;
   final Api api;
   final VoidCallback? onSaved; // the computer's addresses changed: save them
+  bool front = true; // on screen; the others are asked less often, and only for their state
+  bool several = false; // more than one computer is paired: screens then say which one they are about
 
   Map<String, dynamic>? st;
   Map<String, dynamic>? hist;
@@ -36,7 +38,7 @@ class ComputerModel extends ChangeNotifier {
   void start() {
     _timer?.cancel();
     refresh();
-    _timer = Timer.periodic(const Duration(seconds: 4), (_) => refresh());
+    _timer = Timer.periodic(Duration(seconds: front ? 4 : 10), (_) => refresh());
   }
 
   void stop() => _timer?.cancel();
@@ -78,7 +80,7 @@ class ComputerModel extends ChangeNotifier {
         }
       }
       _tell();
-      if (all || DateTime.now().difference(_slowAt).inSeconds > 60) {
+      if (all || front && DateTime.now().difference(_slowAt).inSeconds > 60) {
         _slowAt = DateTime.now();
         hist = (await api.get('/v1/history')) as Map<String, dynamic>;
         events = ((await api.get('/v1/events?n=60')) as List).cast<Map>();
@@ -140,6 +142,8 @@ class ComputerModel extends ChangeNotifier {
   /// The computer runs a version that knows everything this app can ask for.
   bool get complete => s['settings'] != null;
   bool get windows => s['platform'] == 'windows';
+  /// For a dot beside its name.
+  String get level => error != null ? 'off' : st == null ? 'busy' : '${health['level']}';
   Map get settings => (s['settings'] as Map?) ?? const {};
   Map get health => (s['health'] as Map?) ?? const {'level': 'off', 'title': '…', 'detail': ''};
   /// What the big button says; '' when there is nothing to do. Older computers do not send it.

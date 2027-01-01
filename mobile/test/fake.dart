@@ -225,7 +225,7 @@ class FakeGuard extends Guard {
 }
 
 class FakeApi extends Api {
-  FakeApi([Map<String, dynamic>? s]) : st = s ?? status(), super(computer);
+  FakeApi([Map<String, dynamic>? s, Computer? of]) : st = s ?? status(), super(of ?? computer);
   Map<String, dynamic> st;
   ApiError? fails;
   final List<(String, Map<String, dynamic>)> done = [];

@@ -59,6 +59,10 @@ object Vault {
     fun node(c: Context, id: String): String = prefs(c).getString("node:$id", "") ?: ""
     fun node(c: Context, id: String, name: String) = prefs(c).edit().putString("node:$id", name).apply()
 
+    /** The one this phone was last sent through from here, by Tailscale's name: several computers can offer it. */
+    fun via(c: Context): String = prefs(c).getString("via", "") ?: ""
+    fun via(c: Context, name: String) = prefs(c).edit().putString("via", name).apply()
+
     /** Whether Tailscale let the phone into its own local network, to put that back as it was. */
     fun lan(c: Context) = prefs(c).getBoolean("lan", true)
     fun lan(c: Context, on: Boolean) = prefs(c).edit().putBoolean("lan", on).apply()

@@ -191,6 +191,26 @@ class BackgroundTest {
     }
 
     @Test
+    fun severalComputersAreToldApart() {
+        status = """{"health":{"level":"ok"},"connect":"","prompts":[{"id":"p1","key":"k1","label":"api","question":"Run: rm x?"}]}"""
+        Way.through = { true }
+        Vault.save(app, JSONArray().put(paired()).put(paired().put("deviceId", "dev2").put("name", "laptop")).toString())
+        Vault.watch(app, true)
+        val s = Robolectric.buildService(WatchService::class.java, Intent().setAction("watch")).create().startCommand(0, 1)
+        until("each question with its computer") {
+            shown().containsAll(listOf("desk: api is waiting for your approval", "laptop: api is waiting for your approval"))
+        }
+        until("both are known to let the phone out") { Vault.node(app, "dev1").isNotEmpty() && Vault.node(app, "dev2").isNotEmpty() }
+        Vault.node(app, "dev2", "laptop-node")
+        Way.choose = { _, _, _ -> }
+        assertTrue(Way.switch(app, "laptop-node"))
+        Way.look = { Way.Look.GONE }
+        app.sendBroadcast(Intent(Intent.ACTION_SCREEN_ON))
+        until("the one the phone was sent through, not the first") { "No internet through laptop" in shown() }
+        s.destroy()
+    }
+
+    @Test
     fun questionsOfSessions() {
         val big = "x".repeat(400)
         fun prompt(id: String, text: String, long: Boolean, announced: Boolean = true) =

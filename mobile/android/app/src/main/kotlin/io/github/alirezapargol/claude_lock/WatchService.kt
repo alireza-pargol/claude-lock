@@ -252,7 +252,13 @@ class WatchService : Service() {
     }
 
     /** The computer this phone goes out through. */
-    private fun exit(): Computer? = Vault.computers(this).let { l -> l.firstOrNull { Vault.node(this, it.id).isNotEmpty() } ?: l.firstOrNull() }
+    private fun exit(): Computer? = Vault.computers(this).let { l ->
+        val via = Vault.via(this)
+        l.firstOrNull { via.isNotEmpty() && Vault.node(this, it.id) == via } ?: l.firstOrNull { Vault.node(this, it.id).isNotEmpty() } ?: l.firstOrNull()
+    }
+
+    /** With several computers a title says which one it is about. */
+    private fun of(c: Computer, title: String) = if (Vault.computers(this).size > 1) "${c.name}: $title" else title
 
     /** One notification about the way out, always the latest. */
     private fun way(channel: String, title: String, text: String, c: Computer, button: Pair<String, String>?) {
@@ -392,7 +398,7 @@ class WatchService : Service() {
                 lifeline.soon()
                 text += "\n\nThis phone goes out through ${c.name}: Claude stays blocked here too, and other sites get only what ${c.name}'s own internet lets through."
             }
-            note(tag, c.id, if (a.optBoolean("urgent")) "alerts" else "news", a.optString("title"), text.trim(),
+            note(tag, c.id, if (a.optBoolean("urgent")) "alerts" else "news", of(c, a.optString("title")), text.trim(),
                 (a.optDouble("t") * 1000).toLong(), session)
         }
 
@@ -406,7 +412,7 @@ class WatchService : Service() {
                     "plan" -> "has a plan ready"
                     else -> "is waiting for your approval"
                 }
-                val b = build("alerts", "${p.optString("label")} $title", p.optString("question"), openApp(this@WatchService, c.id, p.optString("session")))
+                val b = build("alerts", of(c, "${p.optString("label")} $title"), p.optString("question"), openApp(this@WatchService, c.id, p.optString("session")))
                 // no yes here to something that cannot be seen here completely: a tap opens it
                 if (kind == "approval" && !p.optBoolean("long")) for ((what, label) in listOf("deny" to "Deny", "approve" to "Approve")) {
                     val go = pending(this@WatchService, what, c.id, p.getString("id"), key)

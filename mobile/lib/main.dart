@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'background.dart';
 import 'control.dart';
+import 'fleet.dart';
 import 'guard.dart';
 import 'model.dart';
 import 'overview.dart';
@@ -57,7 +58,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool loaded = false;
   String version = '';
   Map<String, dynamic>? update; // newer GitHub release, if any
-  ComputerModel? model; // the computer on screen
+  List<ComputerModel> models = []; // one for each of them, in the same order
+  ComputerModel? get model => models.isEmpty ? null : models[current]; // the computer on screen
 
   @override
   void initState() {
@@ -77,11 +79,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   void _open(int i) {
-    model?.dispose();
+    final old = models;
+    models = [for (final c in computers) old.where((m) => m.computer == c).firstOrNull ?? ComputerModel(c, onSaved: _save)];
     current = computers.isEmpty ? 0 : i.clamp(0, computers.length - 1);
-    model = computers.isEmpty
-        ? null
-        : (ComputerModel(computers[current], onSaved: _save)..start());
+    for (final (n, m) in models.indexed) {
+      m
+        ..front = n == current
+        ..several = models.length > 1
+        ..start();
+    }
+    // after the screens let go of them
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.where((m) => !models.contains(m)).forEach((m) => m.dispose()));
     _handOver();
     setState(() {});
   }
@@ -96,7 +104,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    s == AppLifecycleState.resumed ? model?.start() : model?.stop(); // poll only while the app is on screen
+    for (final m in models) {
+      s == AppLifecycleState.resumed ? m.start() : m.stop(); // poll only while the app is on screen
+    }
     if (s == AppLifecycleState.paused) _left = DateTime.now();
     if (s != AppLifecycleState.resumed) return;
     // a glance at another app is nothing; the fingerprint dialog itself also takes the app off the screen
@@ -125,7 +135,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    model?.dispose();
+    for (final m in models) {
+      m.dispose();
+    }
     super.dispose();
   }
 
@@ -168,6 +180,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (c == null) return;
     // the same computer paired again: its certificate says so, whatever its name or address is now
     for (final old in computers.where((x) => x.fingerprint == c.fingerprint).toList()) {
+      c.name = old.name; // you may have given it one
       await Store.remove(computers, old);
     }
     computers.add(c);
@@ -191,6 +204,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     await Store.remove(computers, c);
     if (mounted) _open(0);
   }
+
+  Future<void> _rename(Computer c) async {
+    final name = await showDialog<String>(context: context, builder: (_) => _Name(c.name));
+    if (name == null || name.isEmpty || !mounted) return;
+    setState(() => c.name = name);
+    await _save();
+  }
+
+  void _fleet() => Navigator.push(
+      context,
+      MaterialPageRoute(
+          builder: (_) => FleetScreen(models, onOpen: (m) {
+                Navigator.pop(context);
+                tab = 1;
+                _open(models.indexOf(m));
+              })));
 
   Widget _computer(Widget Function(ComputerModel) screen) {
     final m = model;
@@ -234,15 +263,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         appBar: AppBar(
           title: tab < 3 && computers.length > 1
               ? DropdownButtonHideUnderline(
-                  child: DropdownButton<int>(
-                    value: current,
-                    items: [
-                      for (final (i, c) in computers.indexed) DropdownMenuItem(value: i, child: Text(c.name)),
-                    ],
-                    onChanged: (i) => _open(i ?? 0),
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge(models),
+                    builder: (context, _) => DropdownButton<int>(
+                      value: current,
+                      isExpanded: true,
+                      items: [
+                        for (final (i, m) in models.indexed) DropdownMenuItem(value: i, child: ComputerName(m)),
+                      ],
+                      onChanged: (i) => _open(i ?? 0),
+                    ),
                   ),
                 )
               : Text(tab == 0 ? model?.computer.name ?? _titles[0] : _titles[tab]),
+          actions: [
+            if (models.length > 1)
+              ListenableBuilder(
+                listenable: Listenable.merge(models),
+                builder: (context, _) => IconButton(
+                  tooltip: 'All computers',
+                  onPressed: _fleet,
+                  icon: Badge(isLabelVisible: needsYou(models) > 0, label: Text('${needsYou(models)}'), child: const Icon(Icons.devices_rounded)),
+                ),
+              ),
+          ],
         ),
         body: Column(children: [
           if (update != null)
@@ -262,7 +306,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     1 => _computer(SessionsScreen.new),
                     2 => _computer(ControlScreen.new),
                     3 => PhoneTab(
-                        api: model?.api, computerExit: model?.exit?['country'] as String?, computerIp: model?.exit?['ip'] as String?,
+                        api: model?.api, name: model?.computer.name ?? 'the computer', computerExit: model?.exit?['country'] as String?, computerIp: model?.exit?['ip'] as String?,
                         routeDown: model?.health['level'] == 'bad'),
                     _ => _More(
                         version: version,
@@ -270,6 +314,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         model: model,
                         onPair: _pair,
                         onRemove: _remove,
+                        onRename: _rename,
                         onConnection: model == null ? null : () => _connection(model!),
                         onCheck: () async {
                           await _checkUpdate();
@@ -298,6 +343,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ],
           ),
         ),
+      );
+}
+
+/// What this phone calls a computer. Nothing changes on the computer itself.
+class _Name extends StatefulWidget {
+  const _Name(this.now);
+  final String now;
+  @override
+  State<_Name> createState() => _NameState();
+}
+
+class _NameState extends State<_Name> {
+  late final text = TextEditingController(text: widget.now);
+
+  @override
+  void dispose() {
+    text.dispose();
+    super.dispose();
+  }
+
+  void _done() => Navigator.pop(context, text.text.trim());
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Name on this phone'),
+        content: TextField(controller: text, autofocus: true, maxLength: 30, onSubmitted: (_) => _done()),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: _done, child: const Text('Save')),
+        ],
       );
 }
 
@@ -352,6 +427,7 @@ class _More extends StatelessWidget {
     required this.model,
     required this.onPair,
     required this.onRemove,
+    required this.onRename,
     required this.onConnection,
     required this.onCheck,
   });
@@ -359,7 +435,7 @@ class _More extends StatelessWidget {
   final List<Computer> computers;
   final ComputerModel? model;
   final VoidCallback onPair, onCheck;
-  final Future<void> Function(Computer) onRemove;
+  final Future<void> Function(Computer) onRemove, onRename;
   final VoidCallback? onConnection;
 
   @override
@@ -378,11 +454,14 @@ class _More extends StatelessWidget {
                   if (model?.computer == c && model?.s['version'] != null)
                     '${model!.windows ? 'Windows' : 'Linux'} · version ${model!.s['version']}',
                 ].join(' · ')),
-                trailing: IconButton(
-                  tooltip: 'Forget this computer',
-                  icon: const Icon(Icons.delete_outline_rounded),
-                  onPressed: () => onRemove(c),
-                ),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: 'Rename', icon: const Icon(Icons.edit_outlined), onPressed: () => onRename(c)),
+                  IconButton(
+                    tooltip: 'Forget this computer',
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    onPressed: () => onRemove(c),
+                  ),
+                ]),
               ),
             if (computers.isEmpty) const ListTile(title: Text('None yet')),
             if (onConnection != null)

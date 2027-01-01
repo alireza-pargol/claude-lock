@@ -54,3 +54,12 @@ real tunnel, on GitHub's machine; Tailscale on a real Windows computer was not t
 - Why some sites stayed silent on the phone when Throne on the computer is closed: ordinary sites do work. The ones that
   did not are blocked by name on the internet connection the computer uses, for every device there. The app says so.
 - Exit node on Windows: the kill-switch tells the phone's traffic in Throne's tunnel apart from everything else.
+
+## 5. Several computers (1.11.0)
+
+Built. Tried with one Android phone and two real Linux computers; giving tasks to both at once by the automated tests only.
+
+- All computers on one screen: what needs you, works, is in line or finished, each below the computer it belongs to. Every
+  task and notification says which computer it is about.
+- The phone on its own internet is no alarm while Tailscale still reaches the computer: the app says what works and what
+  does not, and one button goes through the computer again.

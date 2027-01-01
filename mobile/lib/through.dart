@@ -34,6 +34,9 @@ class ThroughState {
   /// Everything goes into Tailscale and nobody answers there: the phone has no internet, and this is the way out.
   bool get stranded => computer == null && !old && carriesAll == true && exit?.reached == false;
 
+  /// Tailscale is on and reaches the computer, but the phone goes out by itself: one button changes that.
+  bool get canGo => carriesAll == false && reached && passesOn && todo == null && '${computer?['name'] ?? ''}'.isNotEmpty;
+
   Through get atComputer => computer == null
       ? (level: old ? 'warn' : 'bad', text: old ? 'Update Claude Lock on the computer first (1.7.0 or later)' : error ?? 'The computer does not answer', done: false)
       : todo == null
@@ -71,12 +74,21 @@ class ThroughState {
   }
 }
 
+/// Through that computer, or with the phone's own internet (""). Tailscale does it.
+Future<bool> switchWay(BuildContext context, PhoneChecks checks, String node) async {
+  final done = await checks.exitNode(node);
+  if (!done && context.mounted) say(context, '✗ Tailscale did not switch. Open it and choose Exit node → ${node.isEmpty ? 'None' : node}');
+  return done;
+}
+
 class ThroughComputer extends StatefulWidget {
-  const ThroughComputer({super.key, required this.api, required this.checks, this.exitIp, this.routeDown = false, this.changed, this.launch = _launch});
+  const ThroughComputer({super.key, required this.api, required this.checks, this.exitIp, this.routeDown = false, this.turn = 0, this.found, this.changed, this.launch = _launch});
   final Api api;
   final PhoneChecks checks;
   final String? exitIp;
   final bool routeDown;
+  final int turn; // another number: look again
+  final ValueChanged<ThroughState>? found;
   final VoidCallback? changed; // the phone goes another way now
   final Future<void> Function(Uri) launch;
   static Future<void> _launch(Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
@@ -101,6 +113,8 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
     super.didUpdateWidget(old);
     if (old.api != widget.api) {
       s = null;
+      _look();
+    } else if (old.turn != widget.turn) {
       _look();
     }
   }
@@ -140,16 +154,16 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
           computer: computer, error: error, old: old, probe: probe, exitIp: widget.exitIp, routeDown: widget.routeDown,
           installed: o[0] as bool?, carriesAll: o[1] as bool?, exit: o[2] as Exit?);
     });
+    widget.found?.call(s!);
   }
 
-  /// Through the computer, or with the phone's own internet. Tailscale does it; what comes out is looked at again.
   Future<void> _go(String node) async {
     setState(() => busy = true);
-    final done = await widget.checks.exitNode(node);
+    final done = await switchWay(context, widget.checks, node);
     if (!mounted) return;
-    if (!done) say(context, '✗ Tailscale did not switch. Open it and choose Exit node → ${node.isEmpty ? 'None' : node}');
     widget.changed?.call();
     await _look();
+    if (mounted && done && node.isEmpty && s?.reached == true) say(context, '✓ On your own internet. The computer is still connected');
   }
 
   Future<void> _app() async {
@@ -211,7 +225,7 @@ class _ThroughComputerState extends State<ThroughComputer> with WidgetsBindingOb
             if (s != null && widget.checks.canOpenVpn && s.installed == true)
               if (s.carriesAll == true && (s.stranded || s.passesOn && s.reached))
                 TextButton(onPressed: busy ? null : () => _go(''), child: const Text('Use my own internet'))
-              else if (s.carriesAll == false && s.reached && s.todo == null && '${s.computer?['name'] ?? ''}'.isNotEmpty)
+              else if (s.canGo)
                 TextButton(onPressed: busy ? null : () => _go('${s.computer!['name']}'), child: const Text('Go through the computer')),
             FilledButton.tonal(onPressed: _app, child: Text(s?.installed == true ? 'Open Tailscale' : 'Get Tailscale')),
           ])),
