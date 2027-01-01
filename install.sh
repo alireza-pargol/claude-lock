@@ -75,9 +75,9 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$HOM
 if ! "$VENV/bin/python" -c 'import gi; gi.require_version("Adw", "1"); from gi.repository import Adw' 2>/dev/null; then
   say "no GTK 4 / libadwaita here: the terminal UI works; for the desktop app install"
   echo "    Debian/Ubuntu: sudo apt install python3-gi python3-gi-cairo gir1.2-adw-1    Fedora: sudo dnf install python3-gobject libadwaita"
-elif ! "$VENV/bin/python" -c 'import cairo, gi; gi.require_foreign("cairo")' 2>/dev/null; then
+elif ! "$VENV/bin/python" -c 'import cairo' 2>/dev/null; then
   say "one optional package is missing; the icon beside the clock needs it:"
-  echo "    Debian/Ubuntu: sudo apt install python3-gi-cairo    Fedora: sudo dnf install python3-gobject python3-cairo"
+  echo "    Debian/Ubuntu: sudo apt install python3-gi-cairo    Fedora: sudo dnf install python3-cairo"
 fi
 
 # Point an existing watchdog at the new code. Restart it only while the proxy is live:
