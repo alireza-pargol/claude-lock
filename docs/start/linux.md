@@ -8,7 +8,7 @@ Needs Python ≥ 3.11 and [Throne](https://github.com/throneproj/Throne/releases
 Claude. The desktop app also needs GTK 4 and libadwaita ≥ 1.5:
 
 ```bash
-sudo apt install git python3-venv python3-gi gir1.2-adw-1   # Debian / Ubuntu (Fedora: git python3-gobject libadwaita)
+sudo apt install git python3-venv python3-gi python3-gi-cairo gir1.2-adw-1   # Debian / Ubuntu (Fedora: git python3-gobject libadwaita)
 git clone https://github.com/alireza-pargol/claude-lock.git
 cd claude-lock
 ./install.sh

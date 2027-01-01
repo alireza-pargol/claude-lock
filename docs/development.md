@@ -51,6 +51,7 @@ python3 tests/test_docs.py                 # the guides and the help: links, top
 ~/.local/share/claude-lock/venv/bin/python tests/test_actions.py
 ~/.local/share/claude-lock/venv/bin/python tests/test_tasks.py     # projects, tasks and their review: real git, a pretend Claude
 ~/.local/share/claude-lock/venv/bin/python tests/test_routes.py    # the smart route: real sockets, a pretend Throne
+~/.local/share/claude-lock/venv/bin/python tests/test_charts.py    # the charts without python3-gi-cairo
 ~/.local/share/claude-lock/venv/bin/python tests/test_changes.py   # changes and prompts: real git
 ~/.local/share/claude-lock/venv/bin/python tests/test_tailnet.py   # the Tailscale button, with a pretend Tailscale
 ~/.local/share/claude-lock/venv/bin/python tests/test_remote.py    # sessions from the phone: real hooks, a pretend Claude

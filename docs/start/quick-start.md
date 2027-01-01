@@ -17,7 +17,7 @@ Throne once and [add your profile](#add-your-profile-in-throne).
 Ubuntu, Debian, Mint:
 
 ```bash
-sudo apt install -y git python3-venv python3-gi gir1.2-adw-1
+sudo apt install -y git python3-venv python3-gi python3-gi-cairo gir1.2-adw-1
 git clone https://github.com/alireza-pargol/claude-lock.git ~/claude-lock
 ~/claude-lock/install.sh
 ```

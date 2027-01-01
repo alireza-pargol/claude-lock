@@ -22,6 +22,7 @@ from .config import CONFIG_FILE  # noqa: E402
 from . import helptext, remote, review, routes, sessions, system, tailnet, tasks, usage  # noqa: E402
 from . import traymenu  # noqa: E402
 from .core import Controller, Snapshot, events  # noqa: E402
+from .paint import MISSING, Canvas  # noqa: E402
 from .system import OpError  # noqa: E402
 
 APP_ID = "io.github.alirezapargol.ClaudeLock"
@@ -142,11 +143,10 @@ class StatusRow(Adw.ActionRow):
         self.set_subtitle(GLib.markup_escape_text(subtitle))
 
 
-class Sparkline(Gtk.DrawingArea):
+class Sparkline(Canvas):
     def __init__(self):
         super().__init__(content_height=34, hexpand=True)
         self.values: deque[float | None] = deque(maxlen=60)
-        self.set_draw_func(self._draw)
 
     def push(self, v: float | None) -> None:
         self.values.append(v)
@@ -207,13 +207,12 @@ def badge(text: str, color: str = "") -> Gtk.Label:
     return b
 
 
-class UptimeChart(Gtk.DrawingArea):
+class UptimeChart(Canvas):
     """24 hourly bars (height and color = uptime) with the median latency drawn over them."""
 
     def __init__(self):
         super().__init__(content_height=92, hexpand=True, has_tooltip=True)
         self.hours: list[dict] = []
-        self.set_draw_func(self._draw)
         self.connect("query-tooltip", self._tip)
 
     def set(self, hours: list[dict]) -> None:
@@ -290,14 +289,13 @@ class UptimeChart(Gtk.DrawingArea):
         return True
 
 
-class DayBars(Gtk.DrawingArea):
+class DayBars(Canvas):
     """Tokens per day, one bar each. Everything a bar says is in its tooltip too."""
 
     def __init__(self):
         super().__init__(content_height=92, hexpand=True, has_tooltip=True)
         self.days: list[str] = []
         self.values: list[int] = []
-        self.set_draw_func(self._draw)
         self.connect("query-tooltip", self._tip)
 
     def set(self, days: list[str], values: list[int]) -> None:
@@ -1904,7 +1902,7 @@ class Window(traymenu.Actions, Adw.ApplicationWindow):
         up = ok / max(1, ok + fail)
         ms = sorted(d["ms"] for d in h if d.get("ms"))
         covered = sum(1 for b in hours if b["up"] is not None)
-        self.g_stab.set_description(f"Last 24 hours · {covered} h with data · hover a bar for details")
+        self.g_stab.set_description(MISSING or f"Last 24 hours · {covered} h with data · hover a bar for details")
         self._tile("up", f"{100 * up:.2f}%" if up < 1 else "100%", "ok" if up >= 0.99 else "warn" if up >= 0.9 else "bad")
         if ms:
             self._tile("med", f"{ms[len(ms) // 2]} ms")
